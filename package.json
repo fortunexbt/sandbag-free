@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node --test test/*.test.mjs && node scripts/sync.mjs --check",
     "sync": "node scripts/sync.mjs",
+    "demo": "node scripts/demo.mjs",
     "serve": "node scripts/serve.mjs",
     "verify": "node scripts/verify.mjs"
   },
