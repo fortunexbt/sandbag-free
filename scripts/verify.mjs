@@ -31,7 +31,8 @@ async function open(browser, contextOptions) {
   const errors = [];
   const foreign = [];
   const fetched = [];
-  page.on('response', (r) => fetched.push(`${r.status()} ${new URL(r.url()).pathname}`));
+  // Paths relative to the site root, so a deploy under /sandbag-free/ reads the same as the local server.
+  page.on('response', (r) => fetched.push(`${r.status()} /${new URL(r.url()).pathname.slice(new URL(base).pathname.length)}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('request', (r) => { const u = r.url(); if (/^https?:/.test(u) && new URL(u).origin !== origin) foreign.push(u); });
