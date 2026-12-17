@@ -1,26 +1,20 @@
 
-  sandbag-free  repo doctor
+  xQc vs. your repo
+  scanned  4 files, 33 lines of code
 
-  scanned  5 files, 36 lines
-
-        8  TODO / FIXME / HACK
+        7  TODO / FIXME / HACK
         2  stubs, "not implemented"
         3  skipped tests
         4  silenced checks
-        3  "for now", "temporary", "phase 2"
+        2  "for now", "temporary", "phase 2"
    ──
-       20  sandbag marks   555.6 per 1k lines   BURNT TO A CRISP 💀
+       18  sandbags   545 per 1k lines   BURNT TO A CRISP 💀
 
   worst  src/billing/refund.ts        8
-         api/legacy.py                5
+         api/legacy.py                4
          src/billing/refund.test.ts   3
 
-  fixed  block on top of AGENTS.md (new), CLAUDE.md (new, imports it)
-         your agents now know your ask is the approval.
-
-  next  give your agent this, and tell it to fix every line. no hedging:
-  curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --list
-
-  undo
-  curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --remove
+  injected  AGENTS.md (new), CLAUDE.md (new, imports it), ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md
+  list      curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --list
+  undo      curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --remove
 
