@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "tight-leading",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-17T03:06:24.426Z",
+        "reason": "Agent: only the skewed display headlines are set solid (0.88-0.94 leading, 30-112px); body copy is 1.55"
+      }
+    ]
+  }
+}

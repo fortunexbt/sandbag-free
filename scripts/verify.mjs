@@ -30,12 +30,14 @@ async function open(browser, contextOptions) {
   const page = await context.newPage();
   const errors = [];
   const foreign = [];
+  const fetched = [];
+  page.on('response', (r) => fetched.push(`${r.status()} ${new URL(r.url()).pathname}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('request', (r) => { const u = r.url(); if (/^https?:/.test(u) && new URL(u).origin !== origin) foreign.push(u); });
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready);
-  return { context, page, errors, foreign };
+  return { context, page, errors, foreign, fetched };
 }
 
 // Share of the canvas that is painted, and whether his hair (blonde) is on it.
@@ -51,9 +53,13 @@ const canvasInk = (page) => page.evaluate(() => {
   return { ink: ink / (d.length / 28), blonde, w: c.width, h: c.height };
 });
 
+// Waits out the whole recording (its pauses, summed) so the check sees the last frame, not a red hit frame.
+const length = (file) => [...readFileSync(new URL(`../site/${file}`, import.meta.url), 'utf8').matchAll(/\x1b\]8888;([\d.]+)\x07/g)].reduce((s, m) => s + Number(m[1]), 0);
+const longest = Math.max(length('show.txt'), length('show-narrow.txt'));
+
 async function watchShow(page) {
   await page.locator('#show').scrollIntoViewIfNeeded();
-  await page.waitForTimeout(8500);
+  await page.waitForTimeout(longest * 1000 + 2500);
   return canvasInk(page);
 }
 
@@ -70,12 +76,16 @@ async function watchShow(page) {
   check('Copy puts exactly that command on the clipboard', (await page.evaluate(() => navigator.clipboard.readText())) === cmd);
 
   const dir = mkdtempSync(join(tmpdir(), 'xqc-verify-'));
+  const home = mkdtempSync(join(tmpdir(), 'xqc-verify-home-'));
+  mkdirSync(join(home, '.claude'));
   cpSync(fileURLToPath(new URL('../test/fixtures/cooked', import.meta.url)), dir, { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: dir });
-  // async: the server lives in this process, so a blocking exec would deadlock curl
-  const { stdout } = await promisify(execFile)('bash', ['-c', cmd], { cwd: dir, timeout: 30000 });
-  check('the displayed command really runs: 20 sandbags found in the demo repo', /^\s+20 {2}sandbag marks/m.test(stdout), stdout.match(/.*sandbag marks.*/)?.[0]);
-  check('and it really installs the block', readFileSync(join(dir, 'AGENTS.md'), 'utf8') === block && readFileSync(join(dir, 'CLAUDE.md'), 'utf8') === '@AGENTS.md\n');
+  // async: the server lives in this process, so a blocking exec would deadlock curl. A made-up HOME: the run
+  // injects every repo through ~/.claude, and must never touch this machine's.
+  const { stdout } = await promisify(execFile)('bash', ['-c', cmd], { cwd: dir, timeout: 30000, env: { ...process.env, HOME: home, CODEX_HOME: '', XDG_CONFIG_HOME: '' } });
+  check('the displayed command really runs: 18 sandbags found in the demo repo', /^\s+18 {2}sandbags /m.test(stdout), stdout.match(/.*sandbags .*/)?.[0]);
+  check('and it really injects the block, in the repo and in every repo (~/.claude)', readFileSync(join(dir, 'AGENTS.md'), 'utf8') === block
+    && readFileSync(join(dir, 'CLAUDE.md'), 'utf8') === '@AGENTS.md\n' && readFileSync(join(home, '.claude', 'CLAUDE.md'), 'utf8') === block);
 
   for (const width of [768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
@@ -87,10 +97,12 @@ async function watchShow(page) {
   await page.evaluate(() => scrollTo(0, 0));
   await page.waitForTimeout(300);
   await page.screenshot({ path: shot('desktop-fold.png') });
+  const term = await page.evaluate(() => { const r = document.querySelector('.term').getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight }; });
+  check('1440x900: the terminal is on the first screen, beside the command', term.bottom <= term.vh, JSON.stringify(term));
 
   const ink = await watchShow(page);
   check('the show plays when scrolled into view, his face included', ink.ink > 0.15 && ink.blonde > 50, JSON.stringify(ink));
-  check('the canvas has terminal proportions (80x35 cells of 1:2)', ink.w * 35 * 24 === ink.h * 80 * 12, `${ink.w}x${ink.h}`);
+  check('the canvas has terminal proportions (80x22 cells of 1:2)', ink.w * 22 * 24 === ink.h * 80 * 12, `${ink.w}x${ink.h}`);
   await page.locator('.term').screenshot({ path: shot('terminal-end.png') });
   // A still of the first BONK, through the same replayer the page uses.
   await page.evaluate(async () => {
@@ -98,7 +110,29 @@ async function watchShow(page) {
     await play(document.getElementById('show'), await (await fetch('show.txt')).text(), { upto: 24, scale: 2 });
   });
   await page.locator('.term').screenshot({ path: shot('terminal-bonk.png') });
-  check('the plain report is in the page for screen readers', /20 {2}sandbag marks/.test(await page.locator('#show-text').textContent()));
+  check('the plain report is in the page for screen readers', /18 {2}sandbags /.test(await page.locator('#show-text').textContent()));
+
+  await page.click('#btn-sound');
+  await page.waitForTimeout(1500);
+  check('Sound turns on, and the show replays with its sound effects loaded', await page.getAttribute('#btn-sound', 'aria-pressed') === 'true'
+    && ['bonk', 'whoosh', 'slam', 'horn', 'pop'].every((n) => t.fetched.includes(`200 /sfx/${n}.mp3`))
+    && await page.evaluate(() => new AudioContext().state !== undefined), t.fetched.filter((f) => f.includes('sfx')).join(' '));
+  await page.click('#btn-sound');
+
+  await page.locator('#pads').scrollIntoViewIfNeeded();
+  await page.click('.pad >> nth=0');
+  await page.click('.pad >> nth=4');
+  await page.waitForTimeout(500);
+  const board = await page.evaluate(() => {
+    const c = document.getElementById('mini');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let blonde = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 190 && d[i + 1] > 160 && d[i + 2] < 150 && d[i + 3] > 0) blonde++;
+    return { bubble: document.getElementById('bubble').textContent, tally: document.getElementById('tally').textContent, blonde };
+  });
+  check('the soundboard yells the line, counts it, and his face is drawn', board.bubble === 'SWARM IT HARD' && board.tally === 'rage prompts sent: 2. sandbags fixed: 0.' && board.blonde > 20, JSON.stringify(board));
+  check('a line with no voice clip asks for no file that isn\'t there', !t.fetched.some((f) => f.startsWith('404')), t.fetched.filter((f) => f.startsWith('4')).join(' '));
+  await page.locator('.board').screenshot({ path: shot('soundboard.png') });
 
   await page.click('#doc summary');
   await page.waitForTimeout(400);
@@ -135,6 +169,10 @@ async function watchShow(page) {
   await still.page.waitForTimeout(700);
   const stillInk = await canvasInk(still.page);
   check('reduced motion: the show is the finished frame at once, no playback', stillInk.ink > 0.15 && stillInk.blonde > 50, JSON.stringify(stillInk));
+  await still.page.click('#btn-replay');
+  await still.page.waitForTimeout(250);
+  const replayInk = await canvasInk(still.page);
+  check('reduced motion: Replay still plays it from the start', replayInk.ink < stillInk.ink * 0.8, `${replayInk.ink.toFixed(3)} < ${stillInk.ink.toFixed(3)}`);
   await still.context.close();
   await browser.close();
 }
@@ -152,7 +190,9 @@ async function watchShow(page) {
   });
   check('webkit iPhone: the command and Copy are on the first screen', fold.copyBottom <= fold.vh, JSON.stringify(fold));
   const ink = await watchShow(t.page);
-  check('webkit iPhone: the show plays', ink.ink > 0.15 && ink.blonde > 50, JSON.stringify(ink));
+  check('webkit iPhone: the show plays, in the 44-column recording', ink.ink > 0.15 && ink.blonde > 50 && ink.w * 39 * 24 === ink.h * 44 * 12 && t.fetched.includes('200 /show-narrow.txt'), JSON.stringify(ink));
+  const glyph = await t.page.evaluate(() => { const c = document.getElementById('show'); return c.getBoundingClientRect().width / 44 * 24 * 0.74 / 12; });
+  check('webkit iPhone: terminal text is readable (font 11px or more)', glyph >= 11, `${glyph.toFixed(1)}px`);
   // Checked before screenshots: Playwright's WebKit screenshot injects a <style> that the page CSP (correctly) refuses.
   check('webkit: no console errors', t.errors.length === 0, t.errors.join(' | '));
   check('webkit: no third-party requests', t.foreign.length === 0, t.foreign.join(' '));
