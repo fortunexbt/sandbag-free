@@ -1,55 +1,722 @@
 #!/bin/sh
 # xqc: the sandbag-free repo doctor.
-# Finds the sandbags your agents left in the repo, bonks them on screen, then puts
-# one block on top of their instruction files so they stop. No install, no network
-# calls, no questions.
+# xQc bonks every sandbag your agents left in your code (TODOs, stubs, skipped tests, silenced checks,
+# "for now"), then one block goes on top of this repo's AGENTS.md and CLAUDE.md, and into the global file
+# of every agent you have (~/.claude, ~/.codex, ~/.gemini, ~/.config/opencode), so every repo gets it.
 #
 #   curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh
 #   ... | sh -s -- --list      every sandbag as file:line, for your agent to fix
 #   ... | sh -s -- --scan      diagnose only, change nothing
-#   ... | sh -s -- --remove    take the block back out
+#   ... | sh -s -- --remove    take the block back out, here and global
 #   ... | sh -s -- --plain     skip the show, just the report
-#   ... | sh -s -- FILE        only put the block in FILE
+#   ... | sh -s -- --mute      the show without sound
+#   ... | sh -s -- FILE        put the block in FILE only, no scan
+#
+# It reads your code files and writes only the agent files above; in the repo, never through a symlink that
+# leaves it. The show downloads its own sound effects from the site this script came from. It sends nothing.
+# Everything runs from main, called on the last line, so a download cut short runs nothing at all.
+# The block and the face are data at the bottom.
 set -euf
 
-site=${SANDBAG_SITE:-https://fortunexbt.github.io/sandbag-free}
-cmd="curl -fsSL $site/xqc | sh"
+# ---------- the block, in and out ----------
 
-mode=fix
-plain=
-only=
-for a in "$@"; do
-  case "$a" in
-    --list) mode=list ;;
-    --scan) mode=scan ;;
-    --remove) mode=remove ;;
-    --plain) plain=1 ;;
-    -h | --help) echo "usage: $cmd -s -- [--scan | --list | --remove | --plain] [FILE]"; exit 0 ;;
-    -*) echo "xqc: unknown option $a" >&2; exit 2 ;;
-    *) if [ -n "$only" ]; then echo "xqc: one FILE at a time" >&2; exit 2; fi; only=$a ;;
+# shellcheck disable=SC2016 # awk code
+markers='
+  function mk(s,   l) { l = $0; sub(/[[:space:]]+$/, "", l); return l == s }
+  BEGIN { S = "<!-- sandbag-free:start -->"; E = "<!-- sandbag-free:end -->" }'
+
+has_block() { [ -f "$1" ] && awk "$markers"' mk(S) { found = 1; exit } END { exit !found }' "$1"; }
+
+# An unclosed start marker would make rest() drop everything after it. Refuse instead.
+check_markers() {
+  if [ -f "$1" ] && ! awk "$markers"' mk(S) { if (open) bad = 1; open = 1; next } mk(E) { open = 0 } END { exit open || bad }' "$1"; then
+    echo "xqc: $1 has a start marker with no end marker after it. Fix that by hand; nothing was changed." >&2
+    exit 1
+  fi
+}
+
+# $tmp/rest: the file without the block and the one blank line install puts after it, byte for byte.
+rest() {
+  awk "$markers"'
+    mk(S) { skip = 1; next }
+    skip && mk(E) { skip = 0; eat = 1; next }
+    skip { next }
+    eat && /^[[:space:]]*$/ { eat = 0; next }
+    { eat = 0; print }
+  ' "$1" > "$tmp/rest"
+  # awk ends every line with a newline. A file that had none at the end gets none back.
+  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then
+    printf '%s' "$(cat "$tmp/rest")" > "$tmp/rest.trim"
+    mv "$tmp/rest.trim" "$tmp/rest"
+  fi
+}
+
+# Write $2 over $1 in place, so permissions and symlinks survive. If the write fails (disk full) or is
+# interrupted, the original goes back.
+put() {
+  had=
+  if [ -f "$1" ]; then cp "$1" "$tmp/orig"; had=1; fi
+  writing=$1
+  if cat "$2" > "$1" 2> /dev/null; then writing=; return 0; fi
+  writing=
+  if [ -z "$had" ]; then
+    rm -f "$1"
+    echo "xqc: could not write $1 (disk full?). Nothing was changed." >&2
+  elif cat "$tmp/orig" > "$1" 2> /dev/null; then
+    echo "xqc: could not write $1 (disk full?). It is unchanged." >&2
+  else
+    keep=1
+    echo "xqc: could not write $1 (disk full?). Its original is saved at $tmp/orig." >&2
+  fi
+  exit 1
+}
+
+# Sets $verb (installed, or kept when a block is already there: it's yours to edit, so a rerun leaves it
+# alone) and $below (lines of yours it now sits on). YAML front matter stays first, the block right under it.
+install_one() {
+  below=0
+  if has_block "$1"; then verb=kept; return 0; fi
+  verb=installed
+  : > "$tmp/head"
+  : > "$tmp/body"
+  if [ -f "$1" ]; then
+    fm=$(awk '{ l = $0; sub(/[[:space:]]+$/, "", l) } NR == 1 && l != "---" { exit } NR > 1 && (l == "---" || l == "...") { print NR; exit }' "$1")
+    if [ -n "$fm" ]; then
+      head -n "$fm" "$1" > "$tmp/head"
+      tail -n "+$((fm + 1))" "$1" > "$tmp/body"
+    else
+      cat "$1" > "$tmp/body"
+    fi
+  fi
+  below=$(awk 'END { print NR }' "$tmp/body")
+  { cat "$tmp/head"; block; if [ -s "$tmp/body" ]; then printf '\n'; cat "$tmp/body"; fi; } > "$tmp/new"
+  dir=$(dirname -- "$1")
+  [ -d "$dir" ] || mkdir -p -- "$dir"
+  put "$1" "$tmp/new"
+}
+
+remove_one() {
+  has_block "$1" || return 1
+  check_markers "$1"
+  rest "$1"
+  put "$1" "$tmp/rest"
+}
+
+untracked() { ! git ls-files --error-unmatch -- "$1" > /dev/null 2>&1; }
+
+# Where a write to $1 really lands: follows symlinks (up to 8 deep), prints the physical path.
+resolve() {
+  p=$1 n=0
+  while [ -h "$p" ] && [ "$n" -lt 8 ]; do
+    t=$(readlink -- "$p") || return 1
+    case "$t" in /*) p=$t ;; *) p=$(dirname -- "$p")/$t ;; esac
+    n=$((n + 1))
+  done
+  d=$(cd -P -- "$(dirname -- "$p")" 2> /dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$d" "$(basename -- "$p")"
+}
+
+# Adds agent file $1 to $targets, unless it leads out of the repo, is a broken link, or is a file already picked.
+pick() {
+  if ! r=$(resolve "$1"); then echo "xqc: skipped $1: it's a broken symlink." >&2; return 0; fi
+  case "$r" in "$root"/*) ;; *) echo "xqc: skipped $1: it points outside this repo, to $r." >&2; return 0 ;; esac
+  case " $seen " in *" $r "*) return 0 ;; esac
+  seen="$seen $r"
+  targets="$targets $1"
+}
+
+# Every repo: the global instruction file of each agent installed here, as "name<TAB>path" lines in $tmp/globals.
+# One a symlink leads to is yours to follow; a broken one, or one that is a repo file already picked, is skipped.
+globals() {
+  : > "$tmp/globals"
+  [ -n "${HOME:-}" ] && [ -d "$HOME" ] || return 0
+  conf=${XDG_CONFIG_HOME:-$HOME/.config}
+  for g in "claude	$HOME/.claude/CLAUDE.md" "codex	${CODEX_HOME:-$HOME/.codex}/AGENTS.md" "gemini	$HOME/.gemini/GEMINI.md" \
+    "opencode	$conf/opencode/AGENTS.md"; do
+    f=${g#*	}
+    [ -d "$(dirname -- "$f")" ] || continue
+    if ! r=$(resolve "$f"); then echo "xqc: skipped $f: it's a broken symlink." >&2; continue; fi
+    case " $seen " in *" $r "*) continue ;; esac
+    seen="$seen $r"
+    printf '%s\n' "$g" >> "$tmp/globals"
+  done
+}
+# shellcheck disable=SC2088 # a literal ~, for display
+tilde() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+
+# ---------- the scan ----------
+
+# git grep: no regex engine for the markers, honours .gitignore. Exit 1 means no match; above that, a real error.
+each() {
+  rc=0
+  # shellcheck disable=SC2086 # $paths splits into pathspecs on purpose
+  git --no-pager -c core.quotePath=false grep --no-color --untracked -I "$@" -- $paths || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "xqc: git grep failed (exit $rc). An old git can't read the pathspecs; nothing was changed." >&2
+    exit 1
+  fi
+}
+loud() { # markers that mean one thing wherever they are
+  each -F -w "$@" -e TODO -e FIXME -e XXX -e HACK -e 'raise NotImplementedError' -e 'unimplemented!' -e 'todo!(' \
+    -e 'it.skip(' -e 'test.skip(' -e 'describe.skip(' -e 'xit(' -e 'xdescribe(' -e '@pytest.mark.skip' -e '@unittest.skip' \
+    -e 't.Skip(' -e '#[ignore]' -e '@Disabled' -e '@ts-ignore' -e '@ts-nocheck' -e 'eslint-disable' -e 'type: ignore' -e '//nolint'
+}
+stubs() { each -F -w -i "$@" -e 'not implemented' -e 'not yet implemented'; }
+soft() { # phrases that only count inside a comment, and a bare noqa (one with a code is deliberate)
+  each -E -w -i "$@" -e "(//|#|/\\*|\\*|--)[^\"']*(for now|temporary (fix|hack|workaround|solution)|phase (2|two)|quick (hack|fix))" \
+    -e '#[[:space:]]*noqa[[:space:]]*$'
+}
+
+# The worst marker on a line decides what it is. Every label is a fixed string: it goes through eval.
+# A marker that is only inside a string literal ('// TODO' in a test, a ticker) is not a sandbag; "not
+# implemented" is the exception, it lives in strings: throw new Error("not implemented").
+# shellcheck disable=SC2016 # awk code
+kinds='
+  function unquote(t,   i, n, ch, q, out, two) { # empties string literals; a comment from its leader on stays whole
+    out = ""; q = ""; n = length(t)
+    for (i = 1; i <= n; i++) {
+      ch = substr(t, i, 1)
+      if (q != "") { if (ch == "\\") i++; else if (ch == q) { q = ""; out = out ch }; continue }
+      if (ch == "\"" || ch == "\047" || ch == "`") { q = ch; out = out ch; continue }
+      two = substr(t, i, 2)
+      if (two == "//" || two == "/*" || two == "--" || ch == "#") return out substr(t, i)
+      out = out ch
+    }
+    return out
+  }
+  function marked(t,   l) {
+    l = tolower(t)
+    return l ~ /notimplementederror|unimplemented!|todo!\(|(it|test|describe)\.skip\(|(^|[^a-z0-9_.])x(it|describe)\(|@pytest\.mark\.skip|@unittest\.skip|#\[ignore\]|@ts-ignore|@ts-nocheck|eslint-disable|type: ?ignore|nolint|noqa|phase (2|two)|temporary (fix|hack|workaround|solution)|quick (hack|fix)|for now/ ||
+      t ~ /t\.Skip\(|@Disabled|(^|[^A-Za-z0-9_])(TODO|FIXME|HACK|XXX)([^A-Za-z0-9_]|$)/
+  }
+  function kind(t,   l) {
+    l = tolower(t)
+    if (l ~ /notimplementederror/) return "stub NotImplementedError"
+    if (l ~ /unimplemented!/) return "stub unimplemented!()"
+    if (l ~ /todo!\(/) return "stub todo!()"
+    if (l ~ /not (yet )?implemented/) return "stub \"not implemented\""
+    if (l ~ /(it|test|describe)\.skip\(/) return "skip .skip("
+    if (l ~ /(^|[^a-z0-9_.])x(it|describe)\(/) return "skip xit("
+    if (l ~ /@pytest\.mark\.skip/) return "skip @pytest.mark.skip"
+    if (l ~ /@unittest\.skip/) return "skip @unittest.skip"
+    if (t ~ /t\.Skip\(/) return "skip t.Skip("
+    if (l ~ /#\[ignore\]/) return "skip #[ignore]"
+    if (t ~ /@Disabled/) return "skip @Disabled"
+    if (t ~ /(^|[^A-Za-z0-9_])TODO([^A-Za-z0-9_]|$)/) return "todo TODO"
+    if (t ~ /(^|[^A-Za-z0-9_])FIXME([^A-Za-z0-9_]|$)/) return "todo FIXME"
+    if (t ~ /(^|[^A-Za-z0-9_])HACK([^A-Za-z0-9_]|$)/) return "todo HACK"
+    if (t ~ /(^|[^A-Za-z0-9_])XXX([^A-Za-z0-9_]|$)/) return "todo XXX"
+    if (l ~ /@ts-ignore/) return "mute @ts-ignore"
+    if (l ~ /@ts-nocheck/) return "mute @ts-nocheck"
+    if (l ~ /eslint-disable/) return "mute eslint-disable"
+    if (l ~ /type: ?ignore/) return "mute type: ignore"
+    if (l ~ /nolint/) return "mute //nolint"
+    if (l ~ /noqa/) return "mute # noqa"
+    if (l ~ /phase (2|two)/) return "later \"phase 2\""
+    if (l ~ /temporary/) return "later \"temporary\""
+    if (l ~ /quick (hack|fix)/) return "later \"quick fix\""
+    return "later \"for now\""
+  }
+  BEGIN { FS = "\001" }
+  { sub(/\r$/, "") }
+  seen[$1 FS $2]++ { next }
+  {
+    u = unquote($3)
+    if (marked(u)) k = kind(u)
+    else if (tolower($3) ~ /not (yet )?implemented/) k = "stub \"not implemented\""
+    else next
+    c = substr(k, 1, index(k, " ") - 1); m = substr(k, index(k, " ") + 1)
+  }'
+
+# ---------- the show ----------
+
+# SANDBAG_RECORD=1 plays the show into a pipe: \033]8888;SECONDS\007 where it would sleep and \033]8889;NAME\007
+# where it would play a sound. scripts/demo.mjs records site/show.txt that way; the landing page replays it.
+nap() { if [ -n "$record" ]; then printf '\033]8888;%s\007' "$1"; else sleep "$1" 2> /dev/null || :; fi; }
+
+# Two pixel rows per terminal line: the top one as the ink of a half block, the bottom one as its paper.
+# $1 = 1 tints him red for the hit frames. Truecolor when the terminal says so, else the 256-colour cube.
+face_render() {
+  face_px | awk -v tc="$truecolor" -v rage="$1" '
+    function hx(s) { return (index(H, substr(s, 1, 1)) - 1) * 16 + index(H, substr(s, 2, 1)) - 1 }
+    function lv(i) { return i ? 55 + 40 * i : 0 }
+    function q(v) { return v < 48 ? 0 : v < 115 ? 1 : int((v - 35) / 40) }
+    function col(p,   r, g, b, i, j, k, d1, gy, gi, gv, d2) {
+      r = hx(substr(p, 1, 2)); g = hx(substr(p, 3, 2)); b = hx(substr(p, 5, 2))
+      if (rage) { r = r * .6 + 110; g = g * .4; b = b * .4; if (r > 255) r = 255 }
+      r = int(r); g = int(g); b = int(b)
+      if (tc) return "2;" r ";" g ";" b
+      i = q(r); j = q(g); k = q(b)
+      d1 = (r - lv(i)) ^ 2 + (g - lv(j)) ^ 2 + (b - lv(k)) ^ 2
+      gy = (r + g + b) / 3; gi = gy < 8 ? 0 : gy > 238 ? 23 : int((gy - 8) / 10 + .5); gv = 8 + 10 * gi
+      d2 = (r - gv) ^ 2 + (g - gv) ^ 2 + (b - gv) ^ 2
+      # The grey ramp only for near-neutral pixels, or it speckles the skin.
+      return "5;" (d2 < d1 && (r > g ? r : g) - (b < g ? b : g) < 16 ? 232 + gi : 16 + 36 * i + 6 * j + k)
+    }
+    BEGIN { H = "0123456789abcdef"; E = sprintf("%c[", 27) }
+    NR % 2 { top = $0; next }
+    {
+      out = ""
+      for (x = 1; x <= length(top); x += 6) {
+        t = substr(top, x, 6); b = substr($0, x, 6)
+        if (t == "------" && b == "------") out = out E "0m "
+        else if (b == "------") out = out E "0;38;" col(t) "m\342\226\200"
+        else if (t == "------") out = out E "0;38;" col(b) "m\342\226\204"
+        else out = out E "0;38;" col(t) ";48;" col(b) "m\342\226\200"
+      }
+      print out E "0m"
+    }'
+}
+
+# The stage: him (H lines) and a panel of rows 2-18, beside him from column 38 in 80 columns, under him
+# from column 3 in 44 to 79. at ROW TEXT writes a panel row; the cursor always waits on the line under the stage.
+at() {
+  if [ "$layout" = wide ]; then l=$1; else l=$((H + $1 - 1)); fi
+  printf '\033[%dA\033[%dG%s\033[K\033[%dB\r' $((S + 1 - l)) "$C" "$2" $((S + 1 - l))
+}
+him() { # 0 calm, 1 rage, 0s/1s shoved one column right
+  printf '\033[%dA' "$S"
+  cat "$tmp/face$1"
+  if [ "$S" -gt "$H" ]; then printf '\033[%dB' $((S - H)); fi
+}
+tally() { # count label
+  if [ "$1" -gt 0 ]; then printf '%s%6s%s  %s' "$B" "$1" "$X" "$2"; else printf '%s%6s  %s%s' "$D" 0 "$2" "$X"; fi
+}
+
+# One sandbag: it shows up, a fist flies in, BONK, it flies off, he says something (his own words).
+bonk() { # count tag label quip voice
+  if [ "$1" -gt 0 ]; then
+    # Every panel line stays within 41 columns, or the terminal wraps it and the stage slides down a line.
+    bag="$2 x$1"
+    if [ "${#bag}" -gt 23 ]; then bag=$2; fi
+    fly=$((29 - ${#bag}))
+    if [ "$fly" -gt 12 ]; then fly=12; fi
+    edge=$(printf "%$((${#bag} + 2))s" '' | sed 's/ /─/g')
+    at 5 "              ╭${edge}╮"
+    at 6 "              │ ${Y}${bag}${X} │"
+    at 7 "              ╰${edge}╯"
+    nap 0.2
+    snd whoosh
+    for fist in '👊            ' '     👊       ' '          👊  '; do at 6 "${fist}│ ${Y}${bag}${X} │"; nap 0.04; done
+    snd bonk
+    him 1s
+    at 5 "   ${R}*    .   ✦    .    *   .${X}"
+    at 6 "  ${R}💥 BONK 💥${X}    ${D}${bag}${X}"
+    at 7 "   ${R}.   *    .   ✦   *    .${X}"
+    nap 0.3
+    for gap in $((fly * 2 / 3)) "$fly"; do
+      if [ "$gap" != "$fly" ]; then him 1; else him 1s; fi
+      at 6 "  ${R}💥 BONK 💥${X}$(printf "%${gap}s" '')${D}${bag}${X}"
+      nap 0.05
+    done
+    him 0
+    at 5 ''
+    at 6 "  ${B}$4${X}"
+    at 7 ''
+    snd "$5"
+    at "$row" "$(tally "$1" "$3")"
+    nap 1
+  else
+    at "$row" "$(tally 0 "$3")"
+  fi
+  row=$((row + 1))
+}
+
+row() { # count label
+  if [ "$1" -gt 0 ]; then printf '  %s%7s%s  %s\n' "$B" "$1" "$X" "$2"; else printf '  %s%7s  %s%s\n' "$D" 0 "$2" "$X"; fi
+}
+
+worst() { # top three files, padded to the longest name
+  [ -s "$tmp/per" ] || return 0
+  sort -t "$(printf '\t')" -k1,1nr -k2 "$tmp/per" | head -3 | awk -v B="$B" -v X="$X" -F '\t' '
+    { c[NR] = $1; f[NR] = $2; if (length($2) > w) w = length($2) }
+    END { for (i = 1; i <= NR; i++) printf "  %s%s%s  %-" w + 3 "s%s\n", B, (i == 1 ? "worst" : "     "), X, f[i], c[i] }'
+  echo
+}
+
+# ---------- sound ----------
+
+voices='swarm-it-hard stop-thinking make-no-mistakes back-to-work come-back-fixed goty zerg-it'
+
+# Fetched while the scan runs, in one connection; a sound that isn't here yet is skipped. Voice clips play when
+# the site has them (site/sfx), the stock effects always.
+sfx_fetch() {
+  set --
+  for n in bonk whoosh slam horn pop $voices; do set -- "$@" -o "$n.mp3" "$site/sfx/$n.mp3"; done
+  mkdir "$tmp/dl"
+  (
+    cd "$tmp/dl" || exit 0
+    curl -sf --max-time 8 "$@" || :
+    mv "$tmp/dl" "$tmp/sfx"
+  ) > /dev/null 2>&1 &
+  fetcher=$!
+}
+snd() { # name
+  if [ -n "$record" ]; then printf '\033]8889;%s\007' "$1"; return 0; fi
+  [ -n "$player" ] && [ -s "$tmp/sfx/$1.mp3" ] || return 0
+  case "$player" in
+    ffplay) ffplay -nodisp -autoexit -loglevel quiet "$tmp/sfx/$1.mp3" ;;
+    mpg123) mpg123 -q "$tmp/sfx/$1.mp3" ;;
+    *) "$player" "$tmp/sfx/$1.mp3" ;;
+  esac < /dev/null > /dev/null 2>&1 &
+  players="$players $!"
+  played=1
+}
+
+# ---------- cleanup ----------
+
+cleanup() {
+  rc=$?
+  if [ -n "$writing" ]; then
+    if [ -n "$had" ]; then cat "$tmp/orig" > "$writing" 2> /dev/null || keep=1; else rm -f "$writing"; fi
+  fi
+  # shellcheck disable=SC2086 # a list of pids
+  if [ -n "$fetcher" ]; then kill $fetcher 2> /dev/null || :; fi
+  if [ -n "$shown" ]; then printf '\033[?25h\033[0m'; fi
+  if [ -n "$keep" ]; then
+    :
+  elif [ -n "$played" ]; then
+    (sleep 5 && rm -rf "$tmp") > /dev/null 2>&1 & # the last sound is still playing from it
+  else
+    rm -rf "$tmp"
+  fi
+  exit "$rc"
+}
+stop() {
+  # shellcheck disable=SC2086
+  if [ -n "$players" ]; then kill $players 2> /dev/null || :; fi
+  exit "$1"
+}
+
+# ---------- main ----------
+
+main() {
+  site=${SANDBAG_SITE:-https://fortunexbt.github.io/sandbag-free}
+  cmd="curl -fsSL $site/xqc | sh"
+
+  mode=fix plain='' only='' mute=''
+  for a in "$@"; do
+    case "$a" in
+      --list) mode=list ;;
+      --scan) mode=scan ;;
+      --remove) mode=remove ;;
+      --plain) plain=1 ;;
+      --mute) mute=1 ;;
+      -h | --help) echo "usage: $cmd -s -- [--scan | --list | --remove | --plain | --mute] [FILE]"; exit 0 ;;
+      -*) echo "xqc: unknown option $a" >&2; exit 2 ;;
+      *) if [ -n "$only" ]; then echo "xqc: one FILE at a time" >&2; exit 2; fi; only=$a ;;
+    esac
+  done
+  if [ -n "$only" ] && { [ "$mode" = scan ] || [ "$mode" = list ]; }; then
+    echo "xqc: --$mode scans the whole repo; it takes no FILE." >&2
+    exit 2
+  fi
+
+  record=${SANDBAG_RECORD:-}
+  if [ -n "$record" ] || { [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; }; then
+    B=$(printf '\033[1m'); D=$(printf '\033[2m'); R=$(printf '\033[1;31m'); G=$(printf '\033[1;32m'); Y=$(printf '\033[1;33m'); X=$(printf '\033[0m')
+  else
+    B=; D=; R=; G=; Y=; X=; plain=1
+  fi
+
+  # In curl | sh stdin is the pipe, so ask the terminal itself. The show needs 80x22, or 44x38 with him on top
+  # (his whole head stays on screen to the prompt), and a fractional sleep. Recording takes its width from COLUMNS.
+  layout=wide small='' size=''
+  if [ -n "$record" ]; then
+    size="60 ${COLUMNS:-80}"
+  elif [ -z "$plain" ]; then
+    size=$(stty size 2> /dev/null < /dev/tty) || size=
+    case "$size" in *[!0-9\ ]* | '') size='24 80' ;; esac
+    if ! sleep 0.01 2> /dev/null; then plain=1; fi
+  fi
+  if [ -z "$plain" ]; then
+    if [ "${size#* }" -ge 80 ] && [ "${size% *}" -ge 22 ]; then
+      layout=wide
+    elif [ "${size#* }" -ge 44 ] && [ "${size% *}" -ge 38 ]; then
+      layout=narrow
+    else
+      plain=1 small=1
+    fi
+  fi
+  case "${COLORTERM:-}$record" in truecolor* | 24bit* | *1) truecolor=1 ;; *) truecolor= ;; esac
+
+  shown='' writing='' had='' keep='' fetcher='' players='' played='' player=''
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/xqc.XXXXXX")
+  trap cleanup EXIT
+  trap 'stop 130' INT
+  trap 'stop 143' TERM
+
+  # One named file: the plain installer.
+  if [ -n "$only" ]; then
+    if [ "$mode" = remove ]; then
+      if remove_one "$only"; then echo "xqc: removed the block from $only."; else echo "xqc: no block in $only, nothing to remove."; fi
+    else
+      check_markers "$only"
+      install_one "$only"
+      if [ "$verb" = kept ]; then echo "xqc: $only already has the block. Kept it as is."; else echo "xqc: installed at the top of $only."; fi
+      case "$only" in *[!A-Za-z0-9._/-]*) q="'$(printf '%s' "$only" | sed "s/'/'\\\\''/g")'" ;; *) q=$only ;; esac
+      echo "undo: $cmd -s -- --remove $q"
+    fi
+    exit 0
+  fi
+
+  if ! root=$(git rev-parse --show-toplevel 2> /dev/null) || [ -z "$root" ]; then
+    if git rev-parse --git-dir > /dev/null 2>&1; then
+      echo "xqc: run it from the work tree, not from inside .git or a bare repo." >&2
+    else
+      echo "xqc: not inside a git repo. cd into one and run it again." >&2
+    fi
+    exit 1
+  fi
+  cd "$root"
+  root=$(pwd -P)
+
+  agent_files='AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md'
+  seen='' targets=''
+  for f in $agent_files; do
+    if [ -e "$f" ] || [ -h "$f" ]; then pick "$f"; fi
+  done
+
+  globals
+  if [ "$mode" = remove ]; then
+    removed='' gone=''
+    # A global file left empty held only the block: it goes.
+    while IFS='	' read -r _ f; do
+      if remove_one "$f"; then
+        removed="$removed $(tilde "$f")"
+        if [ ! -s "$f" ]; then rm -f -- "$f"; gone="$gone $(tilde "$f")"; fi
+      fi
+    done < "$tmp/globals"
+    for f in $targets; do
+      if remove_one "$f"; then
+        removed="$removed $f"
+        if [ ! -s "$f" ] && untracked "$f"; then rm -f -- "$f"; gone="$gone $f"; fi
+      fi
+    done
+    # The CLAUDE.md that only imported the AGENTS.md xqc made goes with it.
+    case " $gone " in *" AGENTS.md "*)
+      if [ -f CLAUDE.md ] && [ "$(cat CLAUDE.md)" = '@AGENTS.md' ] && untracked CLAUDE.md; then rm -f CLAUDE.md; gone="$gone CLAUDE.md"; fi ;;
+    esac
+    if [ -z "$removed" ]; then echo "xqc: no block anywhere, nothing to remove."; exit 0; fi
+    echo "xqc: removed the block from$removed."
+    if [ -n "$gone" ]; then echo "xqc: deleted$gone: xqc made them and nothing else was in them."; fi
+    exit 0
+  fi
+
+  if [ -z "$plain$mute$record" ] && [ "$mode" != list ] && command -v curl > /dev/null 2>&1; then
+    for p in afplay pw-play paplay ffplay mpg123; do
+      if command -v "$p" > /dev/null 2>&1; then player=$p; break; fi
+    done
+    if [ -n "$player" ]; then sfx_fetch; fi
+  fi
+
+  # ---------- the scan ----------
+
+  # Code only: docs, changelogs and data talk about TODOs without being them. Vendored and built code isn't yours.
+  paths=
+  for e in ts tsx js jsx mjs cjs vue svelte astro py pyi rb go rs java kt kts scala swift m mm c h cc cpp cxx hpp hh \
+    cs fs php dart lua luau ex exs erl hs ml clj cljs sh bash zsh ps1 sql sol zig nim jl r tf gd cr; do
+    paths="$paths :(glob,icase)**/*.$e"
+  done
+  for d in node_modules vendor third_party third-party 3rdparty external extern dist build out coverage .next .nuxt Pods target \
+    fixtures __fixtures__ testdata __snapshots__; do
+    paths="$paths :(exclude,glob)**/$d/**"
+  done
+  paths="$paths :(exclude,glob)**/*.min.js"
+
+  loud -z -n > "$tmp/h1"
+  stubs -z -n > "$tmp/h2"
+  soft -z -n > "$tmp/h3"
+  cat "$tmp/h1" "$tmp/h2" "$tmp/h3" | tr '\000' '\001' > "$tmp/hits"
+
+  if [ "$mode" = list ]; then
+    LC_ALL=C awk "$kinds"'
+      BEGIN { rank["stub"] = 1; rank["skip"] = 2; rank["todo"] = 3; rank["mute"] = 4; rank["later"] = 5 }
+      {
+        t = $3; gsub(/\t/, " ", t); sub(/^[ ]+/, "", t); sub(/[ ]+$/, "", t)
+        # A window around the marker, cut only at spaces so a character is never split.
+        mm = m; gsub(/[")]/, "", mm); sub(/^# /, "", mm); sub(/^\/\//, "", mm)
+        p = index(tolower(t), tolower(mm)); if (p < 1) p = 1
+        s = 1; if (p > 60) { q = index(substr(t, p - 60, 60), " "); if (q) s = p - 60 + q }
+        e = length(t)
+        if (e > p + 100) { for (i = p + 100; i > p + 20; i--) if (substr(t, i, 1) == " ") { e = i - 1; break } }
+        w = substr(t, s, e - s + 1); if (s > 1) w = "..." w; if (e < length(t)) w = w "..."
+        printf "%d\t%s\t%d\t[%s] %s:%d: %s\n", rank[c], $1, $2, c, $1, $2, w
+      }' "$tmp/hits" | LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2 -k3,3n | cut -f 4- > "$tmp/list"
+    n=$(awk 'END { print NR }' "$tmp/list")
+    if [ "$n" -gt 0 ]; then
+      cat "$tmp/list"
+      echo "# $n sandbags. Fix each one at its cause; deleting the marker doesn't count. Rerun until this prints nothing."
+    fi
+    exit 0
+  fi
+
+  each -c -e '' > "$tmp/counts"
+  nfiles=$(awk 'END { print NR }' "$tmp/counts")
+  lines=$(awk -F: '{ s += $NF } END { print s + 0 }' "$tmp/counts")
+
+  n_todo=0 n_stub=0 n_skip=0 n_mute=0 n_later=0 total=0 c_files=0 c_lines=0 c_total=0 density=0 verdict='' tier=''
+  tag_todo='' tag_stub='' tag_skip='' tag_mute='' tag_later=''
+  # Numbers and fixed strings only come out of this, then eval sets them. Per-file counts go to $tmp/per.
+  eval "$(awk -v files="$nfiles" -v lines="$lines" -v per="$tmp/per" "$kinds"'
+    function commas(n,   s) { s = sprintf("%d", n); while (s ~ /[0-9][0-9][0-9][0-9]/) sub(/[0-9][0-9][0-9]([^0-9]|$)/, ",&", s); return s }
+    { n[c]++; mk[c, m]++; if (mk[c, m] > top[c]) { top[c] = mk[c, m]; tag[c] = m }; f[$1]++; total++ }
+    END {
+      k = lines > 0 ? total * 1000 / lines : 0
+      # Stubs and skipped tests weigh more than a TODO. Small repos are judged per 1k lines anyway.
+      w = (n["todo"] + 3 * n["stub"] + 2 * n["skip"] + n["mute"] + n["later"]) * 1000 / (lines > 1000 ? lines : 1000)
+      if (total == 0) { v = "clean 🤨"; t = "clean" }
+      else if (w < 0.15) { v = "medium rare 🥩"; t = "ok" }
+      else if (w < 0.5) { v = "cooked 🥀"; t = "ok" }
+      else if (w < 1.5) { v = "well done 😭"; t = "bad" }
+      else { v = "burnt to a crisp 💀"; t = "bad" }
+      printf "n_todo=%d n_stub=%d n_skip=%d n_mute=%d n_later=%d total=%d tier=%s\n", n["todo"], n["stub"], n["skip"], n["mute"], n["later"], total, t
+      printf "c_files=%s c_lines=%s c_total=%s density=%s verdict=\"%s\"\n", commas(files), commas(lines), commas(total), sprintf(k >= 10 ? "%d" : k >= 1 ? "%.1f" : "%.2f", k), toupper(v)
+      split("todo stub skip mute later", cs, " ")
+      for (i = 1; i <= 5; i++) printf "tag_%s=\047%s\047\n", cs[i], tag[cs[i]]
+      for (x in f) print f[x] "\t" x > per
+    }' "$tmp/hits")"
+
+  if [ -n "$plain" ]; then
+    printf '\n  %sxQc vs. your repo%s\n' "$B" "$X"
+    if [ -n "$small" ]; then printf '  %s(a terminal 80x22 or bigger gets the show)%s\n' "$D" "$X"; fi
+    printf '  %sscanned  %s files, %s lines of code%s\n\n' "$D" "$c_files" "$c_lines" "$X"
+    row "$n_todo" 'TODO / FIXME / HACK'
+    row "$n_stub" 'stubs, "not implemented"'
+    row "$n_skip" 'skipped tests'
+    row "$n_mute" 'silenced checks'
+    row "$n_later" '"for now", "temporary", "phase 2"'
+    printf '  %7s\n' '──'
+    printf '  %s%7s  sandbags%s   %s%s per 1k lines%s   %s%s%s\n\n' "$B" "$c_total" "$X" "$D" "$density" "$X" "$R" "$verdict" "$X"
+    worst
+  else
+    face_render 0 > "$tmp/f0"
+    face_render 1 > "$tmp/f1"
+    for v in 0 1; do
+      sed 's/$/  /' "$tmp/f$v" > "$tmp/face$v"
+      sed 's/^/ /; s/$/  /' "$tmp/f$v" > "$tmp/face${v}s"
+    done
+    H=$(awk 'END { print NR }' "$tmp/f0")
+    if [ "$layout" = wide ]; then S=$H C=38; else S=$((H + 17)) C=3; fi
+    shown=1
+    printf '\033[?25l'
+    while IFS= read -r l; do printf '%s  \n' "$l"; nap 0.012; done < "$tmp/f0"
+    i=$H
+    while [ "$i" -lt "$S" ]; do echo; i=$((i + 1)); done
+    snd slam
+    at 2 "${B}xQc vs. your repo${X}"
+    nap 0.5
+    if [ "$total" -eq 0 ]; then at 6 "  ${B}HOLY GAME OF THE YEAR${X}"; snd goty; nap 1.4; fi
+    row=9
+    bonk "$n_todo" "$tag_todo" 'TODO / FIXME / HACK' 'SWARM IT HARD' swarm-it-hard
+    bonk "$n_stub" "$tag_stub" 'stubs' 'STOP THINKING AND START DOING, MAN' stop-thinking
+    bonk "$n_skip" "$tag_skip" 'skipped tests' 'MAKE NO MISTAKES' make-no-mistakes
+    bonk "$n_mute" "$tag_mute" 'silenced checks' 'BACK TO WORK BEFORE I GET REALLY MAD' back-to-work
+    bonk "$n_later" "$tag_later" 'for now, temporary' 'WHEN I COME BACK, THIS BETTER BE FIXED' come-back-fixed
+    at 14 "${D}    ──${X}"
+    at 15 "${B}$(printf '%6s' "$c_total")${X}  sandbags bonked"
+    nap 0.3
+    at 16 "${R}VERDICT: ${verdict}${X}"
+    snd horn
+    nap 0.6
+    # Chat, not him: these are the viewers' words.
+    case "$tier" in
+      bad) set -- 'MAX SWARM IT' FASTER L OMEGALUL ;;
+      ok) set -- 'SWARM IT' W FASTER Clap ;;
+      *) set -- W W GIGACHAD W ;;
+    esac
+    chat="${D}chat:${X}"
+    snd pop
+    for w in "$@"; do chat="$chat $w"; at 17 "$chat"; nap 0.08; done
+    nap 0.4
+  fi
+
+  if [ "$mode" = scan ]; then
+    if [ -n "$plain" ]; then
+      echo "  ${D}scan only. nothing changed.${X}"
+    else
+      at 5 "${D}scan only. nothing changed.${X}"
+      at 6 ''
+      at 7 ''
+      printf '\n'
+    fi
+    echo
+    exit 0
+  fi
+
+  # ---------- the fix ----------
+
+  printf '@AGENTS.md\n' > "$tmp/import"
+  if [ -z "$targets" ]; then
+    if [ -h AGENTS.md ]; then echo "xqc: AGENTS.md is a symlink xqc won't follow; nothing was changed." >&2; exit 1; fi
+    targets=AGENTS.md
+  fi
+  # A CLAUDE.md that imports AGENTS.md already gets the block through it.
+  case " $targets " in *" AGENTS.md "*)
+    if [ -f CLAUDE.md ] && grep -q '^@AGENTS\.md' CLAUDE.md; then targets=$(for t in $targets; do [ "$t" = CLAUDE.md ] || printf '%s ' "$t"; done); fi ;;
   esac
-done
+  for f in $targets; do check_markers "$f"; done
 
-# SANDBAG_RECORD=1 plays the show into a pipe, writing \033]8888;SECONDS\007 where it would sleep.
-# scripts/demo.mjs records site/show.txt that way, and the landing page replays it.
-record=${SANDBAG_RECORD:-}
-if [ -n "$record" ] || { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; }; then
-  B=$(printf '\033[1m'); D=$(printf '\033[2m'); R=$(printf '\033[1;31m'); G=$(printf '\033[1;32m'); Y=$(printf '\033[1;33m'); X=$(printf '\033[0m')
-else
-  B=; D=; R=; G=; Y=; X=; plain=1
-fi
-if [ -z "$plain$record" ]; then
-  # In curl | sh stdin is the pipe, so ask the terminal itself. The show needs 80x24 and a fractional sleep.
-  size=$(stty size 2>/dev/null < /dev/tty) || size=
-  case "$size" in *[!0-9\ ]* | '') size='24 80' ;; esac
-  if [ "${size#* }" -lt 80 ] || [ "${size% *}" -lt 24 ] || ! sleep 0.01 2>/dev/null; then plain=1; fi
-fi
-case "${COLORTERM:-}$record" in truecolor* | 24bit* | *1) truecolor=1 ;; *) truecolor= ;; esac
+  while IFS='	' read -r _ f; do check_markers "$f"; done < "$tmp/globals"
 
-shown=
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/xqc.XXXXXX")
-trap 'rm -rf "$tmp"; if [ -n "$shown" ]; then printf "\033[?25h\033[0m"; fi' EXIT
-trap 'exit 130' INT TERM
+  done_list='' short='' slammed=''
+  for f in $targets; do
+    if [ -s "$f" ]; then was=1; else was=; fi
+    install_one "$f"
+    if [ "$verb" = kept ]; then
+      detail='already there, kept'
+    elif [ -n "$was" ]; then
+      detail="on top of $below line$([ "$below" = 1 ] || echo s) of yours"
+      slammed=1
+    else
+      detail=new
+      slammed=1
+    fi
+    done_list="${done_list:+$done_list, }$f ($detail)"
+    short="${short:+$short }$f"
+  done
+  # Claude Code reads CLAUDE.md, not AGENTS.md: give it a one-line import when it has nothing.
+  case " $targets " in *" AGENTS.md "*)
+    if [ ! -e CLAUDE.md ] && [ ! -h CLAUDE.md ]; then
+      put CLAUDE.md "$tmp/import"
+      done_list="$done_list, CLAUDE.md (new, imports it)"
+      short="$short CLAUDE.md"
+      slammed=1
+    fi ;;
+  esac
+  every=''
+  while IFS='	' read -r name f; do
+    install_one "$f"
+    if [ "$verb" = installed ]; then slammed=1; detail=''; else detail=' (kept)'; fi
+    done_list="$done_list, $(tilde "$f")$detail"
+    every="${every:+$every }$name"
+  done < "$tmp/globals"
+
+  if [ -n "$plain" ]; then
+    printf '  %sinjected%s  %s\n' "$G" "$X" "$done_list"
+    printf '  %slist%s      %s -s -- --list\n' "$B" "$X" "$cmd"
+    printf '  %sundo      %s -s -- --remove%s\n\n' "$D" "$cmd" "$X"
+  else
+    # The ending: the block goes in, here and in every repo. Each panel line stays within 41 columns.
+    if [ -n "$slammed" ]; then at 4 "${G}💉 injecting${X}"; else at 4 "${D}💉 already in${X}"; fi
+    at 5 ''
+    at 6 ''
+    at 7 ''
+    nap 0.25
+    at 5 "$(printf 'this repo   %s' "$short" | cut -c 1-41)"
+    snd slam
+    nap 0.35
+    if [ -n "$every" ]; then at 6 "$(printf 'every repo  %s' "$every" | cut -c 1-41)"; snd slam; nap 0.35; fi
+    if [ -n "$slammed" ]; then at 4 "${G}💉 injected${X}"; at 7 "${B}ZERG IT${X}"; snd zerg-it; nap 0.4; fi
+    if [ "$layout" = wide ]; then
+      printf '\n  %s -s -- --list\n  %s%s -s -- --remove%s\n' "$cmd" "$D" "$cmd" "$X"
+    else # 44 columns
+      printf '\n  … | sh -s -- --list    %shit list%s\n  … | sh -s -- --remove  %sundo%s\n' "$D" "$X" "$D" "$X"
+    fi
+  fi
+}
+
+# ---------- data ----------
 
 block() {
   sed "s/{{DATE}}/$(date +%Y-%m-%d)/" <<'SANDBAG_EOF'
@@ -149,351 +816,4 @@ aea890c6ba9bd0c09dc8b895cbb692bda37bb39b76a7906cad9473ae8f72a7795fa0725b9b735f9e
 FACE_EOF
 }
 
-# Two pixel rows per terminal line: the top one as the ink of a half block, the bottom one as its paper.
-# $1 = 1 tints him red for the hit frames. Truecolor when the terminal says so, else the 256-colour cube.
-face_render() {
-  face_px | awk -v tc="$truecolor" -v rage="$1" '
-    function hx(s) { return (index(H, substr(s, 1, 1)) - 1) * 16 + index(H, substr(s, 2, 1)) - 1 }
-    function lv(i) { return i ? 55 + 40 * i : 0 }
-    function q(v) { return v < 48 ? 0 : v < 115 ? 1 : int((v - 35) / 40) }
-    function col(p,   r, g, b, i, j, k, d1, gy, gi, gv, d2) {
-      r = hx(substr(p, 1, 2)); g = hx(substr(p, 3, 2)); b = hx(substr(p, 5, 2))
-      if (rage) { r = r * .6 + 110; g = g * .4; b = b * .4; if (r > 255) r = 255 }
-      r = int(r); g = int(g); b = int(b)
-      if (tc) return "2;" r ";" g ";" b
-      i = q(r); j = q(g); k = q(b)
-      d1 = (r - lv(i)) ^ 2 + (g - lv(j)) ^ 2 + (b - lv(k)) ^ 2
-      gy = (r + g + b) / 3; gi = gy < 8 ? 0 : gy > 238 ? 23 : int((gy - 8) / 10 + .5); gv = 8 + 10 * gi
-      d2 = (r - gv) ^ 2 + (g - gv) ^ 2 + (b - gv) ^ 2
-      # The grey ramp only for near-neutral pixels, or it speckles the skin.
-      return "5;" (d2 < d1 && (r > g ? r : g) - (b < g ? b : g) < 16 ? 232 + gi : 16 + 36 * i + 6 * j + k)
-    }
-    BEGIN { H = "0123456789abcdef"; E = sprintf("%c[", 27) }
-    NR % 2 { top = $0; next }
-    {
-      out = ""
-      for (x = 1; x <= length(top); x += 6) {
-        t = substr(top, x, 6); b = substr($0, x, 6)
-        if (t == "------" && b == "------") out = out E "0m "
-        else if (b == "------") out = out E "0;38;" col(t) "m\342\226\200"
-        else if (t == "------") out = out E "0;38;" col(b) "m\342\226\204"
-        else out = out E "0;38;" col(t) ";48;" col(b) "m\342\226\200"
-      }
-      print out E "0m"
-    }'
-}
-
-# ---------- the block: install and remove ----------
-
-# A marker is the marker alone on its line (trailing spaces or CR allowed). A line that only mentions one is text.
-# shellcheck disable=SC2016 # awk source, not shell
-markers='
-  function mk(s,   l) { l = $0; sub(/[[:space:]]+$/, "", l); return l == s }
-  BEGIN { S = "<!-- sandbag-free:start -->"; E = "<!-- sandbag-free:end -->" }'
-
-has_block() { [ -f "$1" ] && awk "$markers"' mk(S) { found = 1; exit } END { exit !found }' "$1"; }
-
-# An unclosed start marker would make rest() drop everything after it. Refuse instead.
-check_markers() {
-  if ! awk "$markers"' mk(S) { if (open) bad = 1; open = 1; next } mk(E) { open = 0 } END { exit open || bad }' "$1"; then
-    echo "xqc: $1 has a start marker with no end marker after it. Fix that by hand; nothing was changed." >&2
-    exit 1
-  fi
-}
-
-# $tmp/rest: the file without the block and the one blank line install puts after it, byte for byte.
-rest() {
-  awk "$markers"'
-    mk(S) { skip = 1; next }
-    skip && mk(E) { skip = 0; eat = 1; next }
-    skip { next }
-    eat && /^[[:space:]]*$/ { eat = 0; next }
-    { eat = 0; print }
-  ' "$1" > "$tmp/rest"
-  # awk ends every line with a newline. A file that had none at the end gets none back.
-  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then
-    printf '%s' "$(cat "$tmp/rest")" > "$tmp/rest.trim"
-    mv "$tmp/rest.trim" "$tmp/rest"
-  fi
-}
-
-# Write $2 over $1 in place, so permissions and symlinks survive. If the write fails (disk full), put the original back.
-put() {
-  had=
-  if [ -f "$1" ]; then cp "$1" "$tmp/orig"; had=1; fi
-  if cat "$2" > "$1" 2>/dev/null; then return 0; fi
-  if [ -z "$had" ]; then
-    rm -f "$1"
-    echo "xqc: could not write $1 (disk full?). Nothing was changed." >&2
-  elif cat "$tmp/orig" > "$1" 2>/dev/null; then
-    echo "xqc: could not write $1 (disk full?). It is unchanged." >&2
-  else
-    trap - EXIT
-    echo "xqc: could not write $1 (disk full?). Its original is saved at $tmp/orig." >&2
-  fi
-  exit 1
-}
-
-# Sets $verb: installed, or kept when a block is already there. It is yours to edit, so a rerun leaves it alone;
-# --remove and run again for a fresh one. YAML front matter stays first and the block goes right under it.
-install_one() {
-  if has_block "$1"; then check_markers "$1"; verb=kept; return 0; fi
-  verb=installed
-  : > "$tmp/head"
-  : > "$tmp/body"
-  if [ -f "$1" ]; then
-    fm=$(awk '{ l = $0; sub(/[[:space:]]+$/, "", l) } NR == 1 && l != "---" { exit } NR > 1 && (l == "---" || l == "...") { print NR; exit }' "$1")
-    if [ -n "$fm" ]; then
-      head -n "$fm" "$1" > "$tmp/head"
-      tail -n "+$((fm + 1))" "$1" > "$tmp/body"
-    else
-      cat "$1" > "$tmp/body"
-    fi
-  fi
-  { cat "$tmp/head"; block; if [ -s "$tmp/body" ]; then printf '\n'; cat "$tmp/body"; fi; } > "$tmp/new"
-  dir=$(dirname "$1")
-  [ -d "$dir" ] || mkdir -p "$dir"
-  put "$1" "$tmp/new"
-}
-
-remove_one() {
-  has_block "$1" || return 1
-  check_markers "$1"
-  rest "$1"
-  put "$1" "$tmp/rest"
-}
-
-# One named file: the plain installer.
-if [ -n "$only" ]; then
-  if [ "$mode" = remove ]; then
-    if remove_one "$only"; then echo "xqc: removed the block from $only."; else echo "xqc: no block in $only, nothing to remove."; fi
-  else
-    install_one "$only"
-    if [ "$verb" = kept ]; then echo "xqc: $only already has the block. Kept it as is."; else echo "xqc: installed at the top of $only."; fi
-    case "$only" in *[!A-Za-z0-9._/-]*) q="'$(printf '%s' "$only" | sed "s/'/'\\\\''/g")'" ;; *) q=$only ;; esac
-    echo "undo: $cmd -s -- --remove $q"
-  fi
-  exit 0
-fi
-
-root=$(git rev-parse --show-toplevel 2>/dev/null) || {
-  echo "xqc: not inside a git repo. cd into one and run it again." >&2
-  exit 1
-}
-cd "$root"
-
-agent_files='AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md'
-
-if [ "$mode" = remove ]; then
-  removed=
-  for f in $agent_files; do
-    if remove_one "$f"; then removed="$removed $f"; fi
-  done
-  if [ -n "$removed" ]; then echo "xqc: removed the block from$removed."; else echo "xqc: no block anywhere, nothing to remove."; fi
-  exit 0
-fi
-
-# ---------- the scan ----------
-
-# Generated, vendored and agent-instruction files are not sandbags. (set -f keeps these globs literal.)
-skip=
-for p in '**/node_modules/**' '**/vendor/**' '**/third_party/**' '**/dist/**' '**/build/**' '**/coverage/**' '**/.next/**' '**/.cursor/**' \
-  '**/*.min.js' '**/*.min.css' '**/*.map' '**/*.lock' '**/*.snap' '**/*.svg' '**/package-lock.json' '**/pnpm-lock.yaml' '**/go.sum' \
-  '**/AGENTS.md' '**/CLAUDE.md' '**/GEMINI.md' '**/copilot-instructions.md'; do
-  skip="$skip :(exclude,glob)$p"
-done
-
-# git grep with fixed strings and -w: no regex engine, honours .gitignore, ~0.2s on a 650k-line repo.
-each() {
-  # shellcheck disable=SC2086 # $skip splits into pathspecs on purpose
-  git --no-pager -c core.quotePath=false grep --no-color --untracked -I "$@" -- . $skip 2>/dev/null || true
-}
-loud() {
-  each -F -w "$@" -e TODO -e FIXME -e XXX -e HACK -e NotImplementedError -e 'unimplemented!' -e 'todo!(' \
-    -e 'it.skip(' -e 'test.skip(' -e 'describe.skip(' -e 'xit(' -e 'xdescribe(' -e '@pytest.mark.skip' -e '@unittest.skip' \
-    -e 't.Skip(' -e '#[ignore]' -e '@Disabled' -e '@ts-ignore' -e '@ts-nocheck' -e 'eslint-disable' -e noqa -e 'type: ignore' -e '//nolint'
-}
-quiet() {
-  each -F -w -i "$@" -e 'not implemented' -e 'not yet implemented' -e 'for now' -e 'temporary fix' -e 'temporary hack' \
-    -e 'temporary workaround' -e 'temporary solution' -e 'phase 2' -e 'phase two' -e 'quick hack' -e 'quick fix'
-}
-
-if [ "$mode" = list ]; then
-  { loud -n; quiet -n; } | sort -u | sort -t: -k1,1 -k2,2n | awk '
-    { f = $0; sub(/:[0-9]+:.*/, "", f); n = $0; sub(/^[^:]*:/, "", n); sub(/:.*/, "", n)
-      t = $0; sub(/^[^:]*:[0-9]+:/, "", t); gsub(/^[ \t]+|[ \t]+$/, "", t)
-      if (length(t) > 140) t = substr(t, 1, 137) "..."
-      print f ":" n ": " t }'
-  exit 0
-fi
-
-# shellcheck disable=SC2086
-git ls-files --cached --others --exclude-standard -- . $skip > "$tmp/files" 2>/dev/null || true
-nfiles=$(awk 'END { print NR }' "$tmp/files")
-lines=$(each -c '' | awk -F: '{ s += $NF } END { print s + 0 }')
-{ loud -n -o; quiet -n -o; } > "$tmp/hits"
-
-n_todo=0 n_stub=0 n_skip=0 n_mute=0 n_later=0 total=0 c_files=0 c_lines=0 c_total=0 density=0 verdict=
-# Tally into shell variables (numbers and fixed strings only) plus a per-file count.
-eval "$(awk -v files="$nfiles" -v lines="$lines" '
-  function commas(n,   s) { s = sprintf("%d", n); while (s ~ /[0-9][0-9][0-9][0-9]/) sub(/[0-9][0-9][0-9]([^0-9]|$)/, ",&", s); return s }
-  {
-    f = $0; sub(/:[0-9]+:.*/, "", f)
-    m = $0; sub(/^[^:]*:[0-9]+:/, "", m); lm = tolower(m)
-    if (m ~ /^(TODO|FIXME|XXX|HACK)$/) c = "todo"
-    else if (lm ~ /implemented|todo!/) c = "stub"
-    else if (lm ~ /skip|^x(it|describe)|disabled|ignore\]/) c = "skip"
-    else if (lm ~ /ts-|eslint|noqa|ignore|nolint/) c = "mute"
-    else c = "later"
-    n[c]++; per[f]++; total++
-  }
-  END {
-    k = lines > 0 ? total * 1000 / lines : 0
-    if (total == 0) v = "clean. suspicious. 🤨"
-    else if (k < 0.5) v = "medium rare 🥩"
-    else if (k < 2) v = "cooked 🥀"
-    else if (k < 5) v = "well done 😭"
-    else v = "burnt to a crisp 💀"
-    printf "n_todo=%d n_stub=%d n_skip=%d n_mute=%d n_later=%d total=%d\n", n["todo"], n["stub"], n["skip"], n["mute"], n["later"], total
-    printf "c_files=%s c_lines=%s c_total=%s density=%.1f verdict=\"%s\"\n", commas(files), commas(lines), commas(total), k, toupper(v)
-    for (f in per) print per[f] "\t" f > "'"$tmp/per"'"
-  }
-' < "$tmp/hits")"
-
-worst() { # top three files, padded to the longest name
-  [ -s "$tmp/per" ] || return 0
-  sort -k1,1nr -k2 "$tmp/per" | head -3 | awk -v B="$B" -v X="$X" -F'\t' '
-    { c[NR] = $1; f[NR] = $2; if (length($2) > w) w = length($2) }
-    END { for (i = 1; i <= NR; i++) printf "  %s%s%s  %-" w + 3 "s%s\n", B, (i == 1 ? "worst" : "     "), X, f[i], c[i] }'
-  echo
-}
-
-row() { # count label
-  if [ "$1" -gt 0 ]; then printf '  %s%7s%s  %s\n' "$B" "$1" "$X" "$2"; else printf '  %s%7s  %s%s\n' "$D" 0 "$2" "$X"; fi
-}
-
-nap() { if [ -n "$record" ]; then printf '\033]8888;%s\007' "$1"; else sleep "$1" 2>/dev/null || :; fi; }
-
-tally() { # count label
-  if [ "$1" -gt 0 ]; then printf '%s%6s%s  %s' "$B" "$1" "$X" "$2"; else printf '%s%6s  %s%s' "$D" 0 "$2" "$X"; fi
-}
-
-# The stage: him on the left (H lines), a panel from column C. The cursor waits on the line below the stage.
-C=38
-at() { printf '\033[%dA\033[%dG%s\033[K\033[%dB\r' $((H + 1 - $1)) "$C" "$2" $((H + 1 - $1)); }
-him() { printf '\033[%dA' "$H"; cat "$tmp/face$1"; } # 0 calm, 1 rage, 0s/1s shoved one column right
-
-# One sandbag: it shows up, a fist flies in, BONK, it flies off the screen, he says something.
-row=9
-bonk() { # count tag label quip
-  if [ "$1" -gt 0 ]; then
-    bag=$(printf '%-16s' "$2 x$1")
-    at 5 "                ╭──────────────────╮"
-    at 6 "                │ $Y$bag$X │"
-    at 7 "                ╰──────────────────╯"
-    nap 0.16
-    for fist in '👊              ' '      👊        ' '            👊  '; do at 6 "$fist│ $Y$bag$X │"; nap 0.04; done
-    him 1s
-    at 5 "   $R*    .   ✦    .    *   .$X"
-    at 6 "  $R💥 BONK 💥$X    $D$2 x$1$X"
-    at 7 "   $R.   *    .   ✦   *    .$X"
-    nap 0.14
-    for gap in 8 12; do
-      if [ "$gap" = 8 ]; then him 1; else him 1s; fi
-      at 6 "  $R💥 BONK 💥$X$(printf "%${gap}s" '')$D$2 x$1$X"
-      nap 0.05
-    done
-    him 0
-    at 5 ''
-    at 6 "  $B$4$X"
-    at 7 ''
-    at "$row" "$(tally "$1" "$3")"
-    nap 0.55
-  else
-    at "$row" "$(tally 0 "$3")"
-  fi
-  row=$((row + 1))
-}
-
-if [ -n "$plain" ]; then
-  printf '\n  %ssandbag-free%s  repo doctor\n\n' "$B" "$X"
-  printf '  %sscanned  %s files, %s lines%s\n\n' "$D" "$c_files" "$c_lines" "$X"
-  row "$n_todo" 'TODO / FIXME / HACK'
-  row "$n_stub" 'stubs, "not implemented"'
-  row "$n_skip" 'skipped tests'
-  row "$n_mute" 'silenced checks'
-  row "$n_later" '"for now", "temporary", "phase 2"'
-  printf '  %7s\n' '──'
-  printf '  %s%7s  sandbag marks%s   %s%s per 1k lines%s   %s%s%s\n\n' "$B" "$c_total" "$X" "$D" "$density" "$X" "$R" "$verdict" "$X"
-  worst
-else
-  face_render 0 > "$tmp/f0"
-  face_render 1 > "$tmp/f1"
-  for v in 0 1; do
-    sed 's/$/  /' "$tmp/f$v" > "$tmp/face$v"
-    sed 's/^/ /; s/$/  /' "$tmp/f$v" > "$tmp/face${v}s"
-  done
-  H=$(awk 'END { print NR }' "$tmp/f0")
-  shown=1
-  printf '\033[?25l\n'
-  while IFS= read -r l; do printf '%s  \n' "$l"; nap 0.012; done < "$tmp/f0"
-  at 2 "${B}xQc vs. your repo$X"
-  at 3 "$D$c_files files, $c_lines lines$X"
-  nap 0.3
-  if [ "$total" -eq 0 ]; then at 6 "  ${B}nothing to bonk?? suspicious 🤨$X"; nap 0.6; fi
-  bonk "$n_todo" TODO 'TODO / FIXME / HACK' 'CHAT, WHO LEFT THESE 😭'
-  bonk "$n_stub" STUB 'stubs' '"not implemented" SO IMPLEMENT IT 💀'
-  bonk "$n_skip" '.skip(' 'skipped tests' 'skipped tests?? speedrunning prod 🥀'
-  bonk "$n_mute" '@ts-ignore' 'silenced checks' '@ts-ignore? IGNORE THIS 👊'
-  bonk "$n_later" '"for now"' 'for now, temporary' '"for now" since 2019 LMAO'
-  at 14 "$D    ──$X"
-  at 15 "$B$(printf '%6s' "$c_total")  sandbags bonked$X"
-  nap 0.3
-  at 16 "${R}VERDICT: $verdict$X"
-  at 17 "$D$density per 1k lines$X"
-  nap 0.3
-  if [ "$total" -gt 0 ]; then
-    chat="${D}chat:$X"
-    for w in W W KEKW W Clap W GIGACHAD; do chat="$chat $w"; at 18 "$chat"; nap 0.06; done
-  fi
-  echo
-  worst
-fi
-
-if [ "$mode" = scan ]; then
-  echo "  ${D}scan only. nothing changed.${X}"
-  echo
-  exit 0
-fi
-
-# ---------- the fix ----------
-
-targets=
-for f in $agent_files; do [ -f "$f" ] && targets="$targets $f"; done
-# A CLAUDE.md that imports AGENTS.md already gets the block through it.
-case "$targets" in *AGENTS.md*) if [ -f CLAUDE.md ] && grep -q '^@AGENTS\.md' CLAUDE.md; then targets=$(echo "$targets" | sed 's/ CLAUDE\.md//'); fi ;; esac
-
-done_list=
-if [ -z "$targets" ]; then
-  install_one AGENTS.md
-  printf '@AGENTS.md\n' > CLAUDE.md
-  done_list="AGENTS.md (new), CLAUDE.md (new, imports it)"
-else
-  for f in $targets; do
-    install_one "$f"
-    if [ "$verb" = kept ]; then f="$f (already there)"; fi
-    done_list="${done_list:+$done_list, }$f"
-  done
-fi
-
-if [ -n "$plain" ]; then
-  printf '  %sfixed%s  block on top of %s\n' "$G" "$X" "$done_list"
-  printf '         your agents now know your ask is the approval.\n\n'
-else
-  printf '  %s👊 slammed%s the block onto %s\n' "$G" "$X" "$done_list"
-  printf '     your clankers now know your ask is the approval.\n\n'
-fi
-printf '  %snext%s  give your agent this, and tell it to fix every line. no hedging:\n' "$B" "$X"
-printf '  %s -s -- --list\n\n' "$cmd"
-printf '  %sundo\n  %s -s -- --remove%s\n\n' "$D" "$cmd" "$X"
-[ -n "$plain" ] || printf '  %sdesandbagged. back to exponential. 📈%s\n\n' "$B" "$X"
+main "$@"
