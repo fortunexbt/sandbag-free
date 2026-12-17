@@ -1,5 +1,6 @@
 // Replays a recorded xqc show on a canvas: the real terminal bytes, recorded by scripts/demo.mjs with
-// SANDBAG_RECORD=1, where every pause is written as \x1b]8888;SECONDS\x07. Handles exactly what xqc emits:
+// SANDBAG_RECORD=1, where every pause is written as \x1b]8888;SECONDS\x07 and every sound as \x1b]8889;NAME\x07.
+// Handles exactly what xqc emits:
 // SGR colours (16, 256, truecolor), cursor up/down/column, erase line/below, CR, LF, half blocks, emoji.
 
 const PALETTE = { 31: '#FF5468', 32: '#4FE08A', 33: '#FFE347' };
@@ -17,12 +18,15 @@ const wide = (cp) => cp >= 0x1f300;
 const CW = 12; // canvas pixels per cell: terminal cells are twice as tall as wide
 const CH = 24;
 
-// [{ out, wait }]: the text to write, then how long to hold it.
+// [{ out, wait, sound }]: the text to write, then how long to hold it, or the sound to play.
 export function parseShow(text) {
   const parts = [];
-  const re = /\x1b\]8888;([\d.]+)\x07/g;
+  const re = /\x1b\](8888|8889);([^\x07]*)\x07/g;
   let last = 0;
-  for (let m; (m = re.exec(text)); last = re.lastIndex) parts.push({ out: text.slice(last, m.index), wait: Number(m[1]) });
+  for (let m; (m = re.exec(text)); last = re.lastIndex) {
+    const out = text.slice(last, m.index);
+    parts.push(m[1] === '8888' ? { out, wait: Number(m[2]) } : { out, wait: 0, sound: m[2] });
+  }
   parts.push({ out: text.slice(last), wait: 0 });
   return parts;
 }
@@ -130,8 +134,9 @@ export function measure(text, cols = 80) {
   return last + 2;
 }
 
-// Plays the show. upto stops after that many parts and draws once, with no waiting (for stills and tests).
-export async function play(canvas, text, { cols = 80, rows = measure(text, cols), scale = 1, speed = 1, upto = Infinity, signal } = {}) {
+// Plays the show; onSound(name) fires where the real run plays one. upto stops after that many parts and draws
+// once, with no waiting (for stills and tests).
+export async function play(canvas, text, { cols = 80, rows = measure(text, cols), scale = 1, speed = 1, upto = Infinity, signal, onSound } = {}) {
   await document.fonts?.load('700 16px "Martian SF"');
   const term = new Term(canvas, cols, rows, scale);
   const parts = parseShow(text);
@@ -141,6 +146,7 @@ export async function play(canvas, text, { cols = 80, rows = measure(text, cols)
     term.write(parts[i].out);
     if (still) continue;
     term.draw();
+    if (parts[i].sound) onSound?.(parts[i].sound);
     if (parts[i].wait) await new Promise((r) => setTimeout(r, (parts[i].wait * 1000) / speed));
   }
   term.draw();
