@@ -314,6 +314,15 @@ test('site/show.txt and show-narrow.txt are the real show on the demo repo', () 
   }
 });
 
+test('the page reserves exactly the recordings\' size, so nothing jumps when the show starts', async () => {
+  const { measure } = await import('../site/term.js');
+  const css = readFileSync(new URL('../site/style.css', import.meta.url), 'utf8');
+  for (const [file, cols] of [['show.txt', 80], ['show-narrow.txt', 44]]) {
+    const rows = measure(readFileSync(new URL(`../site/${file}`, import.meta.url), 'utf8'), cols);
+    assert.ok(css.includes(`aspect-ratio: ${cols * 12} / ${rows * 24};`), `style.css needs aspect-ratio: ${cols * 12} / ${rows * 24} for ${file}`);
+  }
+});
+
 test('site/xqc carries the current block and face', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/sync.mjs', import.meta.url)), '--check']);
 });
