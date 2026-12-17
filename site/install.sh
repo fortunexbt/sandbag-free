@@ -83,7 +83,14 @@ rest() {
 }
 
 had_block=no
-if [ -f "$target" ] && grep -qF "$start" "$target"; then had_block=yes; fi
+if [ -f "$target" ] && grep -qF "$start" "$target"; then
+  had_block=yes
+  # A start marker without an end marker would make us drop the rest of the file. Refuse instead.
+  if ! awk '/<!-- sandbag-free:start -->/ { open = 1 } open && /<!-- sandbag-free:end -->/ { open = 0 } END { exit open }' "$target"; then
+    echo "sandbag-free: $target has a start marker with no end marker after it. Fix that by hand; nothing was changed." >&2
+    exit 1
+  fi
+fi
 
 if [ "$mode" = remove ]; then
   if [ "$had_block" = no ]; then echo "sandbag-free: no block in $target, nothing to remove."; exit 0; fi

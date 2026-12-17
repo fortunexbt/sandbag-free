@@ -11,7 +11,7 @@ const today = execFileSync('date', ['+%Y-%m-%d'], { encoding: 'utf8' }).trim();
 const block = readFileSync(new URL('../site/sandbag-free.md', import.meta.url), 'utf8').replaceAll('{{DATE}}', today);
 
 // Same way people run it: piped into sh.
-const run = (cwd, ...args) => execFileSync('sh', ['-s', '--', ...args], { cwd, input: readFileSync(script), encoding: 'utf8' });
+const run = (cwd, ...args) => execFileSync('sh', ['-s', '--', ...args], { cwd, input: readFileSync(script), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 const dir = () => mkdtempSync(join(tmpdir(), 'sandbag-test-'));
 
 test('fresh install writes exactly the block, date stamped', () => {
@@ -42,6 +42,16 @@ test('--remove restores the original bytes', () => {
   run(d, '--remove');
   assert.equal(readFileSync(join(d, 'AGENTS.md'), 'utf8'), original);
   assert.match(run(d, '--remove'), /nothing to remove/);
+});
+
+test('refuses a start marker with no end marker, and changes nothing', () => {
+  const d = dir();
+  const broken = 'keep me\n<!-- sandbag-free:start -->\nhalf a block\nand everything after it\n';
+  writeFileSync(join(d, 'AGENTS.md'), broken);
+  assert.throws(() => run(d), /no end marker/);
+  assert.equal(readFileSync(join(d, 'AGENTS.md'), 'utf8'), broken);
+  assert.throws(() => run(d, '--remove'), /no end marker/);
+  assert.equal(readFileSync(join(d, 'AGENTS.md'), 'utf8'), broken);
 });
 
 test('creates nested targets', () => {
