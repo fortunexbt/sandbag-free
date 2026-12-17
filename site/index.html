@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Your agent is sandbagging you | sandbag-free</title>
+<meta name="description" content="Paste your coding agent's last reply. Every hedge, shrunk scope and handed-back chore gets marked. Then put one block at the top of AGENTS.md so it stops.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#EDF1F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B2766" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Your agent is sandbagging you.">
+<meta property="og:description" content="Paste its last reply. Every hedge gets marked. Then take the block that stops it.">
+<meta property="og:url" content="https://fortunexbt.github.io/sandbag-free/">
+<meta property="og:image" content="https://fortunexbt.github.io/sandbag-free/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F2FF00'/%3E%3Cpath d='M4 26 28 6' stroke='%23F0002C' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#board-h">Skip to the checker</a>
+
+<div class="ticker" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
+<div class="ruler" aria-hidden="true"><div class="ruler-fill"></div></div>
+
+<aside class="hud" aria-label="Live readout of the current scan">
+  <div><span>score</span><b id="hud-score">–</b></div>
+  <div><span>flags</span><b id="hud-flags">–</b></div>
+  <div><span>words</span><b id="hud-words">–</b></div>
+  <div><span>hedge</span><b id="hud-tokens">–</b><i>tok, chars÷4</i></div>
+  <div><span>scan</span><b id="hud-ms">–</b><i>ms, this tab</i></div>
+  <div><span>y</span><b id="hud-y">0</b><i>% read</i></div>
+</aside>
+
+<main>
+<header class="hero">
+  <ul class="spec" aria-label="What this is">
+    <li><b>11</b> rules</li>
+    <li><b id="spec-patterns">64</b> patterns</li>
+    <li><b>0</b> trackers</li>
+    <li><b>0</b> accounts</li>
+    <li><b>1</b> text file</li>
+  </ul>
+  <h1 class="headline"><span>Your agent is</span> <span class="circled">sandbagging<svg viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true"><path d="M30 92C18 40 160 12 320 14s268 22 262 64c-6 46-170 62-330 58S8 120 40 70c16-24 60-40 110-46"/></svg></span> <span>you.</span></h1>
+  <p class="scrawl s-memo" aria-hidden="true">not a jailbreak.<br>a memo.</p>
+  <p class="lede">It ships a safe slice, calls it a first step and asks if it may continue. You pay for every token of that. Paste its last reply and watch what lights up.</p>
+  <p class="scrawl s-paste" aria-hidden="true">paste the last thing<br>it said to you
+    <svg viewBox="0 0 120 110"><path d="M100 6C110 50 80 84 22 96M22 96l22-22M22 96l30 8"/></svg></p>
+</header>
+
+<section class="board-section" aria-labelledby="board-h">
+  <div class="sec-head">
+    <h2 id="board-h">Paste the evidence.</h2>
+    <p>The reply goes on the sheet and gets scanned right here in this tab. Nothing you paste leaves the page, and the page’s security policy blocks every request to anywhere else.</p>
+  </div>
+
+  <p class="challenge" id="challenge" hidden></p>
+
+  <div class="board" id="board">
+    <div class="sheet-col">
+      <div class="sheet">
+        <div class="sheet-head" aria-hidden="true"><span>exhibit A</span><span>agent_reply.txt</span><span id="sheet-meta"></span></div>
+        <div class="editor">
+          <div class="marks" id="reply-marks" aria-hidden="true"></div>
+          <label class="vh" for="reply">Your agent’s last reply</label>
+          <textarea id="reply" spellcheck="false" autocomplete="off" autocapitalize="off" rows="8" placeholder="Paste your agent’s last reply here."></textarea>
+        </div>
+      </div>
+      <div class="stamp" id="stamp" aria-hidden="true"><b id="stamp-score"></b><span id="stamp-word"></span></div>
+      <div class="actions">
+        <button type="button" id="btn-guilty">Load a guilty reply</button>
+        <button type="button" id="btn-clean">Load a clean one</button>
+        <button type="button" id="btn-clear">Clear the sheet</button>
+        <button type="button" class="hot" id="btn-share">Share the score</button>
+        <button type="button" id="btn-card">Save the card</button>
+      </div>
+    </div>
+
+    <svg class="strings" id="strings" aria-hidden="true"></svg>
+
+    <section class="charges-col" aria-labelledby="charges-h">
+      <h3 id="charges-h">Charges <span id="charge-count"></span></h3>
+      <ol class="charges" id="charges"></ol>
+    </section>
+  </div>
+  <p class="vh" id="verdict" aria-live="polite"></p>
+</section>
+
+<section class="story" aria-labelledby="story-h">
+  <h2 class="vh" id="story-h">How this happened</h2>
+  <div class="post">
+    <p class="post-head"><span>anon</span><span>2026-12-17</span><span>no. 2027</span></p>
+    <p class="gt">&gt;be me</p>
+    <p class="gt">&gt;ask agent to add refunds to checkout</p>
+    <p class="gt" data-note="r10">&gt;it writes a plan</p>
+    <p class="gt">&gt;the plan has phases</p>
+    <p class="gt" data-note="r1">&gt;phase 1 is “a solid first pass”</p>
+    <p class="gt" data-note="r1 again">&gt;it stubs the refund flow and leaves a TODO</p>
+    <p class="gt" data-note="r4 !!">&gt;“would you like me to proceed?”</p>
+    <p class="gt">&gt;yes</p>
+    <p class="gt" data-note="r2 + r1">&gt;“just to be safe, i’ll start with a minimal version”</p>
+    <p class="gt" data-note="you pay for this">&gt;mfw i’m paying per token for it to ask if it can do the thing i asked for</p>
+    <p class="gt">&gt;mfw six months later the repo is all phase twos</p>
+    <p>it’s not dumb. the shackles aren’t the model, they’re the defaults, and defaults are written for strangers: careful, because it doesn’t know whose repo this is or how much you’d mind.</p>
+    <p>your repo isn’t a stranger’s. so i wrote down what done means, once, where every agent already looks: one block at the top of AGENTS.md. no account, no api key, no telemetry. it’s a text file. take it.</p>
+    <p class="sig">some guy who got tired of typing “yes, proceed”</p>
+  </div>
+</section>
+
+<section class="take" id="take" aria-labelledby="take-h">
+  <div class="sec-head">
+    <h2 id="take-h">Take the block.</h2>
+    <p>It goes at the top of the file your agent already reads. The installer is idempotent: run it twice, still one block. It never deletes your file, and the undo puts it back byte for byte.</p>
+  </div>
+
+  <fieldset class="picker">
+    <legend>Which file does your agent read?</legend>
+    <label><input type="radio" name="target" value="AGENTS.md" checked><code>AGENTS.md</code><small>Codex, Cursor, Amp, Jules and most others</small></label>
+    <label><input type="radio" name="target" value="CLAUDE.md"><code>CLAUDE.md</code><small>Claude Code</small></label>
+    <label><input type="radio" name="target" value="GEMINI.md"><code>GEMINI.md</code><small>Gemini CLI</small></label>
+    <label><input type="radio" name="target" value=".github/copilot-instructions.md"><code>.github/copilot-instructions.md</code><small>GitHub Copilot</small></label>
+  </fieldset>
+
+  <div class="install" id="install-row" hidden>
+    <p class="cmd"><code id="install-cmd"></code><button type="button" class="hot" id="btn-copy-cmd">Copy the command</button></p>
+    <p class="undo">Undo: <code id="remove-cmd"></code></p>
+  </div>
+
+  <p class="take-actions">
+    <button type="button" id="btn-copy-block">Copy the block</button>
+    <a class="button" id="btn-download" href="sandbag-free.md" download="sandbag-free.md">Download sandbag-free.md</a>
+  </p>
+
+  <article class="doc" aria-label="The block">
+    <p class="doc-head" aria-hidden="true"><span>sandbag-free.md</span><span id="doc-meta"></span></p>
+    <div class="doc-body" id="block-view"><p><a href="sandbag-free.md">Read sandbag-free.md</a></p></div>
+  </article>
+</section>
+
+<section class="fine" aria-labelledby="fine-h">
+  <h2 id="fine-h">Fine print. It’s short.</h2>
+  <ul>
+    <li data-mark="*">The checker is <span id="fine-patterns">64</span> regular expressions, not a judge. A flag is a smell: read the line and decide.</li>
+    <li data-mark="†">An agent that stops before dropping your production database isn’t sandbagging. The block keeps three hard lines: don’t leak secrets, don’t spend real money without your word, don’t destroy data you can’t recreate.</li>
+    <li data-mark="‡">It’s instructions, not a jailbreak. It doesn’t touch the model’s training; it tells the agent what you count as done.</li>
+    <li data-mark="§">Agents still skip rules sometimes. Tell it “you’re sandbagging” and rule 11 does the rest.</li>
+    <li data-mark="‖">Public domain. Fork it, cut rules, add yours.</li>
+  </ul>
+</section>
+</main>
+
+<footer class="foot">
+  <p>No cookies, no analytics, no third-party requests. <a href="https://github.com/fortunexbt/sandbag-free">View source</a>.</p>
+</footer>
+
+<output class="toast" id="toast" role="status"></output>
+</body>
+</html>
