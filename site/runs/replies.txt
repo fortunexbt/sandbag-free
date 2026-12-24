@@ -1,0 +1,16 @@
+[2m$[0m xqc --replies
+
+  [1mxQc vs. your agents[0m
+  [2m1 transcript from the last 30 days, read here, sent nowhere[0m
+
+  [1m    450[0m  replies that ended a turn
+  [1m     66[0m  stopped to ask you for permission  [1;31m14.7%[0m
+
+  [1mwho sandbags you the most[0m
+  [1;31m  22.1%[0m  your-favorite-model      [2m53 of 240[0m
+  [1m   9.2%[0m  the-expensive-one        [2m11 of 120[0m
+  [1m   2.2%[0m  the-one-you-ignore       [2m2 of 90[0m
+
+       38  "want me to ...?"
+       28  "should I ...?"
+

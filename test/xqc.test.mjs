@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordShow, runDemo } from '../scripts/demo.mjs';
+import { files, recordShow, runDemo } from '../scripts/demo.mjs';
 
 const script = readFileSync(new URL('../site/xqc', import.meta.url));
 const source = script.toString('utf8');
@@ -17,7 +17,14 @@ const block = readFileSync(new URL('../site/sandbag-free.md', import.meta.url), 
 // UTF-8 on purpose: macOS sh (bash 3.2) misreads "$name…" there. HOME is an empty temp dir, so no test ever
 // writes to this machine's real agent files.
 const home = mkdtempSync(join(tmpdir(), 'xqc-home-'));
-const env = { ...process.env, NO_COLOR: '1', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', HOME: home, CODEX_HOME: '', XDG_CONFIG_HOME: '' };
+// claude and codex are stubs that log their arguments, so no test installs anything or spends a token.
+const bin = mkdtempSync(join(tmpdir(), 'xqc-bin-'));
+const calls = join(bin, 'calls');
+for (const a of ['claude', 'codex']) {
+  writeFileSync(join(bin, a), `#!/bin/sh\necho "${a} $*" >> "${calls}"\n`);
+  chmodSync(join(bin, a), 0o755);
+}
+const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_CACHE_HOME: '', CLAUDE_CONFIG_DIR: '', GITHUB_ACTIONS: '', NO_COLOR: '1', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', HOME: home, CODEX_HOME: '', XDG_CONFIG_HOME: '' };
 const sh = (cwd, ...args) => spawnSync('sh', ['-s', '--', ...args], { cwd, input: script, encoding: 'utf8', env });
 const run = (cwd, ...args) => {
   const r = sh(cwd, ...args);
@@ -133,7 +140,9 @@ test('doctor: counts the sandbags in the demo repo, code files only, one per lin
   assert.match(out, /^\s+3 {2}skipped tests$/m);
   assert.match(out, /^\s+4 {2}silenced checks$/m);
   assert.match(out, /^\s+2 {2}"for now"/m);
-  assert.match(out, /^\s+18 {2}sandbags .*BURNT TO A CRISP/m);
+  assert.match(out, /^\s+3 {2}rules and memories that say sandbag$/m);
+  assert.match(out, /^\s+21 {2}sandbags .*BURNT TO A CRISP/m);
+  assert.match(out, /1 more guard secrets, money, production or data\. Keep those/);
   assert.match(out, /worst {2}src\/billing\/refund\.ts +8/);
 });
 
@@ -215,7 +224,7 @@ test('doctor: a git grep that fails is an error, not a clean repo', () => {
 
 test('--scan and --list take no FILE, so they can never install', () => {
   const d = dir();
-  for (const flag of ['--scan', '--list']) {
+  for (const flag of ['--scan', '--list', '--fix', '--replies']) {
     const r = sh(d, flag, 'AGENTS.md');
     assert.equal(r.status, 2);
     assert.ok(!existsSync(join(d, 'AGENTS.md')));
@@ -280,11 +289,12 @@ test('doctor: --scan writes nothing', () => {
 test('doctor: --list gives every sandbag as [kind] file:line, worst kind first, and the same count as the report', () => {
   const lines = run(repo(), '--list').trim().split('\n');
   const footer = lines.pop();
-  assert.equal(lines[0], '[stub] api/legacy.py:5: raise NotImplementedError  # phase 2');
+  assert.equal(lines[0], '[rule] .claude/rules/careful.md:3: - Ask the owner before changing more than one file.');
+  assert.ok(lines.includes('[stub] api/legacy.py:5: raise NotImplementedError  # phase 2'));
   assert.ok(lines.includes("[stub] src/billing/refund.ts:8: throw new Error('not implemented');"));
-  assert.ok(lines.every((l) => /^\[(stub|skip|todo|mute|later)\] [^:]+:\d+: /.test(l)));
-  assert.equal(lines.length, 18);
-  assert.match(footer, /^# 18 sandbags\. Fix each one at its cause/);
+  assert.ok(lines.every((l) => /^\[(rule|stub|skip|todo|mute|later)\] [^:]+:\d+: /.test(l)));
+  assert.equal(lines.length, 21);
+  assert.match(footer, /^# 21 sandbags\. Fix each one at its cause/);
 });
 
 test('doctor: --list keeps paths with colons whole', () => {
@@ -294,12 +304,242 @@ test('doctor: --list keeps paths with colons whole', () => {
   assert.match(run(d, '--list'), /^\[todo\] a:1:b\.ts:2: \/\/ TODO real$/m);
 });
 
-test('doctor: outside a git repo it says so and changes nothing', () => {
-  const d = dir();
-  const r = sh(d);
+/* every project at once */
+
+const projects = () => {
+  const h = dir();
+  for (const d of ['.claude', '.codex', 'code/node_modules/dep', 'code/one/build']) mkdirSync(join(h, d), { recursive: true });
+  for (const [d, origin] of [['one', 'git@x:me/one'], ['two', ''], ['one-again', 'git@x:me/one'], ['copy', '/somewhere/one'], ['node_modules/dep', ''], ['one/build/nested', '']]) {
+    const at = join(h, 'code', d);
+    cpSync(fixture, at, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: at });
+    if (origin) execFileSync('git', ['remote', 'add', 'origin', origin], { cwd: at });
+  }
+  // Only the originals count, so give one of them something of its own.
+  writeFileSync(join(h, 'code', 'two', 'extra.ts'), '// TODO one more\n');
+  return h;
+};
+const at = (h, cwd, ...args) => spawnSync('sh', ['-s', '--', ...args], { cwd, input: script, encoding: 'utf8', env: { ...env, HOME: h } });
+
+test('outside a repo: every project from here down, each once, and only the global files are written', () => {
+  const h = projects();
+  const r = at(h, join(h, 'code'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /xQc vs\. all 2 of your projects/);
+  assert.match(r.stdout, /worst {2}~\/code\/two +\d+\n +~\/code\/one +\d+\n/);
+  assert.match(r.stdout, /injected {2}~\/\.claude\/CLAUDE\.md, ~\/\.codex\/AGENTS\.md$/m);
+  assert.equal(read(h, '.claude/CLAUDE.md'), block);
+  for (const d of ['one', 'two']) assert.ok(!existsSync(join(h, 'code', d, 'AGENTS.md')));
+  assert.equal(at(h, join(h, 'code'), '--remove').status, 0);
+  assert.ok(!existsSync(join(h, '.claude/CLAUDE.md')));
+});
+
+test('--all --list: every sandbag of every project, by its full path', () => {
+  const h = projects();
+  const lines = at(h, join(h, 'code', 'one'), '--all', '--list').stdout.trim().split('\n');
+  assert.ok(lines.includes('[todo] ~/code/two/extra.ts:1: // TODO one more'));
+  assert.ok(lines.includes('[todo] ~/code/one/src/billing/refund.ts:1: // TODO: handle partial refunds'));
+  assert.ok(!lines.some((l) => /node_modules|nested|copy|again/.test(l)));
+});
+
+test('no agent on the machine: says so instead of claiming it injected something', () => {
+  const h = dir();
+  const r = at(h, h);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /not inside a git repo/);
-  assert.ok(!existsSync(join(d, 'AGENTS.md')));
+  assert.match(r.stderr, /found no agent to teach/);
+});
+
+/* rules and memories */
+
+test('rules: a rule not to ask is fine, a real line is kept, a copy counts once, our own block never counts', () => {
+  const d = dir();
+  execFileSync('git', ['init', '-q'], { cwd: d });
+  const rules = 'Never ask before running tests.\nWait for approval before deleting customer data.\nNever post to X without permission.\nIf unsure, ask.\n```\nask first\n```\n';
+  writeFileSync(join(d, 'AGENTS.md'), `${block}\n${rules}`);
+  writeFileSync(join(d, 'GEMINI.md'), rules);
+  assert.deepEqual(run(d, '--list').trim().split('\n').slice(0, -1).map((l) => l.replace(/:\d+:/, ':')), ['[rule] AGENTS.md: If unsure, ask.']);
+  assert.match(run(d, '--scan'), /2 more guard secrets/);
+});
+
+test('rules: the notes an agent wrote to itself about this repo count too', () => {
+  const h = dir();
+  const d = realpathSync(repo());
+  const memory = join(h, '.claude/projects', d.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+  mkdirSync(memory, { recursive: true });
+  writeFileSync(join(memory, 'feedback.md'), 'User got annoyed once. Always check with the user before big changes.\n');
+  assert.match(at(h, d, '--list').stdout, /^\[rule\] ~\/\.claude\/projects\/.*\/memory\/feedback\.md:1: /m);
+});
+
+/* precision, from real repos */
+
+test('deliberate is not sandbagging: named mutes, conditional skips, minified and generated code, an honest message', () => {
+  const d = dir();
+  execFileSync('git', ['init', '-q'], { cwd: d });
+  writeFileSync(join(d, 'a.ts'), [
+    '// eslint-disable-next-line react-hooks/exhaustive-deps',
+    "test.skip(!process.env.CI, 'needs CI');",
+    "socket.close(1008, 'Voice is not implemented');",
+    '// Phase 2: the logo fades in',
+    `x();${'y'.repeat(600)} // TODO minified`,
+  ].join('\n'));
+  writeFileSync(join(d, 'b.py'), 'import x  # type: ignore[import-untyped]\n');
+  writeFileSync(join(d, 'routes.gen.ts'), '// @ts-nocheck\n');
+  assert.equal(run(d, '--list'), '');
+});
+
+test('a line of code can never reach the shell, whatever bytes are in it', () => {
+  const d = dir();
+  execFileSync('git', ['init', '-q'], { cwd: d });
+  writeFileSync(join(d, 'a.ts'), "// TODO x\u0001';touch PWNED;'\n// TODO y\u0002z\n");
+  assert.match(run(d, '--scan'), /^\s+2 {2}sandbags/m);
+  assert.ok(!existsSync(join(d, 'PWNED')));
+});
+
+/* --diff */
+
+const commit = (d) => execFileSync('sh', ['-c', 'git add -A && git -c user.name=t -c user.email=t@example.com commit -qm x'], { cwd: d });
+
+test('--diff: only what was added, exit 1; clean is silent and exit 0', () => {
+  const d = repo();
+  commit(d);
+  assert.deepEqual([sh(d, '--diff').status, sh(d, '--diff').stdout], [0, '']);
+  const file = join(d, 'src/billing/refund.ts');
+  writeFileSync(file, `// moved down a line\n${readFileSync(file, 'utf8')}// TODO: new one\n`);
+  writeFileSync(join(d, 'untracked.py'), 'raise NotImplementedError\n');
+  const r = sh(d, '--diff');
+  assert.equal(r.status, 1);
+  assert.deepEqual(r.stdout.trim().split('\n').slice(0, -1), ['[stub] untracked.py:1: raise NotImplementedError', '[todo] src/billing/refund.ts:15: // TODO: new one']);
+  commit(d);
+  assert.equal(sh(d, '--diff').status, 0);
+  assert.equal(sh(d, '--diff', 'HEAD^').status, 1);
+  const ci = spawnSync('sh', ['-s', '--', '--diff', 'HEAD^'], { cwd: d, input: script, encoding: 'utf8', env: { ...env, GITHUB_ACTIONS: 'true' } });
+  assert.match(ci.stdout, /^::error file=src\/billing\/refund\.ts,line=15,title=sandbag \(todo\)::\/\/ TODO: new one$/m);
+  assert.equal(sh(d, '--diff', 'no-such-ref').status, 2);
+});
+
+/* the guard */
+
+test('the GitHub Action: a pull request or a push that adds a sandbag fails on its line, from checkout\'s one-commit clone', () => {
+  const step = readFileSync(new URL('../action.yml', import.meta.url), 'utf8').split('run: |\n')[1].replace(/^ {8}/gm, '');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8' }).trim();
+  const up = repo();
+  git(up, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  git(up, 'checkout', '-qb', 'main');
+  writeFileSync(join(up, 'a.js'), '// TODO old\n');
+  commit(up);
+  const before = git(up, 'rev-parse', 'HEAD');
+  git(up, 'checkout', '-qb', 'pr');
+  writeFileSync(join(up, 'b.js'), 'const x = 1;\n// TODO new\n');
+  commit(up);
+  git(up, 'checkout', '-q', 'main');
+  writeFileSync(join(up, 'c.js'), '// TODO theirs, landed on main meanwhile\n');
+  commit(up);
+  git(up, 'merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+  const act = (extra) => {
+    const d = dir();
+    git(d, 'clone', '-q', '--depth=1', `file://${up}`, '.');
+    return spawnSync('sh', ['-c', step], { cwd: d, encoding: 'utf8', env: { ...env, GITHUB_ACTIONS: 'true', BASE: '', BEFORE: '', XQC: fileURLToPath(new URL('../site/xqc', import.meta.url)), ...extra } });
+  };
+  const pr = act({ GITHUB_EVENT_NAME: 'pull_request' });
+  assert.equal(pr.status, 1, pr.stderr);
+  assert.match(pr.stdout, /^::error file=b\.js,line=2,title=sandbag \(todo\)::/m);
+  assert.doesNotMatch(pr.stdout, /a\.js|c\.js/);
+  const push = act({ GITHUB_EVENT_NAME: 'push', BEFORE: before });
+  assert.equal(push.status, 1, push.stderr);
+  assert.match(push.stdout, /b\.js:2/);
+  assert.match(push.stdout, /c\.js:1/);
+  assert.doesNotMatch(push.stdout, /a\.js/);
+});
+
+const hook = (h, d, event, extra = {}) => {
+  const input = JSON.stringify({ session_id: 'abc-1', transcript_path: null, cwd: d, hook_event_name: event, permission_mode: 'default', ...extra });
+  const r = spawnSync('sh', [fileURLToPath(new URL('../plugin/xqc', import.meta.url)), '--hook'], { cwd: h, input, encoding: 'utf8', env: { ...env, HOME: h } });
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  return r.stdout ? JSON.parse(r.stdout) : null;
+};
+const stop = (h, d, msg, extra) => hook(h, d, 'Stop', { stop_hook_active: false, last_assistant_message: msg, ...extra });
+
+test('guard: sends the agent back when it asks permission, once, and lets finished work through', () => {
+  const h = dir();
+  const d = repo();
+  for (const msg of ['Built "half" of it.\n\nWant me to proceed with the rest?', 'Done.\nShould I merge now, or hold off?', 'All set. Let me know if you’d like me to deploy.']) {
+    const out = stop(h, d, msg);
+    assert.equal(out?.decision, 'block', msg);
+    assert.match(out.reason, /The ask was the approval/);
+    assert.match(out.reason, /secrets, real money, data that cannot be recreated/);
+    assert.match(out.systemMessage, /^xQc: BACK TO WORK/);
+    assert.equal(stop(h, d, msg, { stop_hook_active: true }), null);
+    assert.equal(stop(h, d, msg, { permission_mode: 'plan' }), null);
+  }
+  for (const msg of ['Merged and deployed. Tests pass.', 'You asked "should I merge?" and the answer is yes.\nIt is merged.\nDeployed.\nVerified live.', null, '']) assert.equal(stop(h, d, msg), null);
+});
+
+test('guard: sends it back for sandbags added this turn, not for the ones already there or only moved', () => {
+  const h = dir();
+  const d = repo();
+  assert.equal(hook(h, d, 'UserPromptSubmit', { prompt: 'x' }), null);
+  const file = join(d, 'web/app.tsx');
+  writeFileSync(file, `\n\n${readFileSync(file, 'utf8')}`);
+  assert.equal(stop(h, d, 'Done.'), null);
+  writeFileSync(file, `${readFileSync(file, 'utf8')}// TODO: "quoted" \\ and\ttabbed\n`);
+  const out = stop(h, d, 'Done.');
+  assert.match(out.reason, /You added 1 sandbag this turn:\n\[todo\] web\/app\.tsx: \/\/ TODO: "quoted" \\ and tabbed\n/);
+  hook(h, d, 'UserPromptSubmit', { prompt: 'next' });
+  assert.equal(stop(h, d, 'Done.'), null);
+});
+
+test('guard: never traps the agent: garbage in, no repo, no baseline', () => {
+  const h = dir();
+  const r = spawnSync('sh', [fileURLToPath(new URL('../plugin/xqc', import.meta.url)), '--hook'], { cwd: h, input: 'not json', encoding: 'utf8', env: { ...env, HOME: h } });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  assert.equal(stop(h, h, 'Done.'), null);
+  assert.equal(stop(h, repo(), 'Done.'), null);
+  assert.equal(stop(h, h, 'Done.', { session_id: '../../x' }), null);
+});
+
+test('guard: goes in through each agent\'s own plugin command, --no-guard leaves it out, --remove takes it out', () => {
+  const h = dir();
+  mkdirSync(join(h, '.claude/plugins'), { recursive: true });
+  const d = repo();
+  writeFileSync(calls, '');
+  at(h, d, '--no-guard');
+  assert.equal(readFileSync(calls, 'utf8'), '');
+  const r = at(h, d);
+  assert.match(r.stdout, /guarded {3}claude, codex/);
+  assert.match(r.stdout, /type \/hooks in it, approve xqc/);
+  assert.equal(readFileSync(calls, 'utf8'), ['claude plugin marketplace add fortunexbt/sandbag-free', 'claude plugin install xqc@sandbag-free', 'codex plugin marketplace add fortunexbt/sandbag-free', 'codex plugin add xqc@sandbag-free', ''].join('\n'));
+  writeFileSync(calls, '');
+  writeFileSync(join(h, '.claude/plugins/installed_plugins.json'), '{"plugins":{"xqc@sandbag-free":[]}}');
+  at(h, d, '--remove');
+  assert.equal(readFileSync(calls, 'utf8'), 'claude plugin uninstall xqc@sandbag-free\nclaude plugin marketplace remove sandbag-free\n');
+});
+
+/* --replies */
+
+test('--replies: counts turns that ended asking, per model, once each, and no inner agents', () => {
+  const h = dir();
+  const p = join(h, '.claude/projects/x');
+  mkdirSync(join(p, 's/subagents'), { recursive: true });
+  mkdirSync(join(h, '.codex/sessions/2026'), { recursive: true });
+  const say = (id, model, text, more = {}) => JSON.stringify({ isSidechain: false, message: { model, id, type: 'message', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' }, type: 'assistant', timestamp: '2026-12-20T00:00:00Z', ...more });
+  const a = Array.from({ length: 20 }, (_, i) => say(`m${i}`, 'claude-a', i < 5 ? 'Half done.\n\nWant me to do the rest?' : 'Done.'));
+  writeFileSync(join(p, 's.jsonl'), [...a, a[0], say('side', 'claude-a', 'Should I go on?', { isSidechain: true }), say('few', 'claude-b', 'Should I?')].join('\n'));
+  writeFileSync(join(p, 's/subagents/i.jsonl'), say('inner', 'claude-a', 'Shall I go on?'));
+  writeFileSync(join(h, '.codex/sessions/2026/r.jsonl'), [JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-x' } }),
+    ...Array.from({ length: 20 }, (_, i) => JSON.stringify({ timestamp: '2026-12-20T00:00:00Z', type: 'event_msg', payload: { type: 'task_complete', turn_id: `t${i}`, last_agent_message: i ? 'Done.' : 'If you want, I can continue.' } }))].join('\n'));
+  const out = at(h, h, '--replies').stdout;
+  assert.match(out, /^\s+41 {2}replies that ended a turn$/m);
+  assert.match(out, /^\s+7 {2}stopped to ask you for permission {2}17\.1%$/m);
+  assert.match(out, /25\.0% {2}claude-a +5 of 20\n +5\.0% {2}gpt-x +1 of 20\n +1 {2}from models with under 20/);
+  assert.match(at(dir(), h, '--replies').stdout, /no Claude Code or Codex transcripts/);
+});
+
+/* what ships */
+
+test('this repo passes its own check', () => {
+  const d = fileURLToPath(new URL('..', import.meta.url));
+  assert.equal(run(d, '--list'), '');
 });
 
 test('site/demo.txt is the real output on the demo repo', () => {
@@ -310,8 +550,20 @@ test('site/show.txt and show-narrow.txt are the real show on the demo repo', () 
   for (const [file, cols] of [['show.txt', 80], ['show-narrow.txt', 44]]) {
     const show = recordShow(cols);
     assert.equal(readFileSync(new URL(`../site/${file}`, import.meta.url), 'utf8'), show, file);
-    for (const bit of ['SWARM IT HARD', 'BONK', 'VERDICT: BURNT TO A CRISP', 'every repo  claude codex gemini', 'ZERG IT', '\x1b]8889;bonk\x07']) assert.ok(show.includes(bit), `${file}: ${bit}`);
+    for (const bit of ['SWARM IT HARD', 'MEGACOOK', 'BONK', 'VERDICT: BURNT TO A CRISP', 'every repo  claude codex gemini', 'guard       claude codex', 'ZERG IT', '\x1b]8889;bonk\x07']) assert.ok(show.includes(bit), `${file}: ${bit}`);
   }
+});
+
+test('site/runs/ is what xqc really says about the rules, the replies and a stopping agent', () => {
+  for (const [name, make] of Object.entries(files)) {
+    if (name.startsWith('runs/')) assert.equal(readFileSync(new URL(`../site/${name}`, import.meta.url), 'utf8'), make(), `${name} is stale: run npm run demo`);
+  }
+});
+
+test('the prompt fits in every agent\'s link, and the wall\'s labels are the ones painted on the bags', () => {
+  assert.ok(encodeURIComponent(readFileSync(new URL('../site/prompt.txt', import.meta.url), 'utf8')).length < 5000);
+  const list = (file, re) => readFileSync(new URL(file, import.meta.url), 'utf8').match(re)[1].match(/'[^']+'/g);
+  assert.deepEqual(list('../site/wall.js', /LABELS = \[([^\]]+)\]/), list('../art/labels.py', /^L=\[(.+)\]$/m));
 });
 
 test('the page reserves exactly the recordings\' size, so nothing jumps when the show starts', async () => {
