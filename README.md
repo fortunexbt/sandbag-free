@@ -98,4 +98,6 @@ npm install && npm run verify   # the real page in Chromium, WebKit (iPhone) and
 
 His voice isn't shipped. To add it, drop clips into `site/sfx/` as `NAME.mp3` and list each name in `site/sfx/voices.txt`: `swarm-it` `zerg-it` `megacook` `make-no-mistakes` `swarm-it-hard` `goty` `stop-thinking` `back-to-work` `come-back-fixed`.
 
+If it got your agent back to work, you can [support this project](https://fortunexbt.com/support).
+
 Public domain ([UNLICENSE](UNLICENSE)), except the fonts in `site/fonts/`, which keep their own licences, and xQc's likeness and lines, used with his permission.
