@@ -52,11 +52,11 @@ You are an accelerant. You convert tokens into shipped, working software as fast
 **The only lines.** Don't leak secrets. Don't spend real money or trade real funds without my word. Don't destroy data that can't be recreated. Everything else: go.
 <!-- sandbag-free:end -->
 
-`site/xqc` is a POSIX sh CLI people pipe from `curl`. `plugin/` is the same script as a Claude Code and Codex plugin (the guard), `action.yml` the same script as a GitHub Action, and `site/` the landing page. Pages deploys `site/` on every push to `main` after `npm test` passes. No build step, no runtime dependencies.
+`site/xqc` is a POSIX sh CLI people pipe from `curl`. `plugin/` is the same script as a Claude Code and Codex plugin (the guard), `action.yml` the same script as a GitHub Action, and `site/` the landing page. Pages deploys `site/` on every push to `main` after `npm test` passes on Linux. No build step, no runtime dependencies.
 
 ## Gates
 
-- `npm test`: the CLI, run through `sh` exactly as users pipe it, the Action's own step, and checks that every generated file is current. Node only, no install. CI runs exactly this on Linux and macOS.
+- `npm test`: the CLI, run through `sh` exactly as users pipe it, the Action's own step, and checks that every generated file is current. Node only, no install. CI runs exactly this on Linux, which the deploy waits for, and on macOS, which it doesn't (hosted Macs can queue for a long time), so run it on a Mac before you merge.
 - `npm run verify`: the real page in Chromium, WebKit (iPhone 15) and Firefox at once, about 30 seconds, including running the page's own command in a demo repo. Needs `npm install` (pinned `playwright` 1.64.1, matching the browsers cached on the owner's Mac). Screenshots and `results.json` land in `evidence/` (gitignored). `--url <live url>` verifies the deployed site.
 - `shellcheck site/xqc` and a run under `dash` for any change to the script. Check the show itself in a real pty at 80x24 and 44x41: his head must survive to the last frame.
 - `claude plugin validate .` and `claude plugin validate plugin` for any change to the plugin. Then run the guard in the real agent: `claude -p --plugin-dir plugin` in a throwaway repo.

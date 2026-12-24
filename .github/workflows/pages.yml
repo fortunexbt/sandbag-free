@@ -10,18 +10,19 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Linux runs the script under dash, macOS under bash 3.2: the two shells users pipe it into.
   test:
-    # Linux runs the script under dash, macOS under bash 3.2: the two shells users pipe it into.
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    runs-on: ubuntu-latest
+    steps: &test
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: npm test
+  # Not something the deploy waits for: hosted Macs can queue for a long time.
+  test-macos:
+    runs-on: macos-latest
+    steps: *test
   sandbags:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
