@@ -10,25 +10,7 @@
           "site/index.html"
         ],
         "createdAt": "2026-12-17T03:06:24.426Z",
-        "reason": "Agent: only the skewed display headlines are set solid (0.88-0.94 leading, 30-112px); body copy is 1.55"
-      },
-      {
-        "rule": "cramped-padding",
-        "value": "*",
-        "files": [
-          "site/index.html"
-        ],
-        "createdAt": "2026-12-17T04:09:49.449Z",
-        "reason": "Agent: false positive; the .mission note's text is inset 18-35px (measured in Chromium at 375 and 1440px); the detector misses its CSS padding"
-      },
-      {
-        "rule": "marquee",
-        "value": "*",
-        "files": [
-          "site/index.html"
-        ],
-        "createdAt": "2026-12-17T04:09:49.515Z",
-        "reason": "Owner-requested zoomer-mania ticker of his lines; aria-hidden, pauses on hover, static under prefers-reduced-motion"
+        "reason": "Agent: only the display headlines are set solid (0.82-0.88 leading, 52px and up); body copy is 1.4-1.5"
       }
     ]
   }

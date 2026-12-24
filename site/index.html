@@ -3,95 +3,111 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
-<title>Your favorite AI lab is cooking you | xqc</title>
-<meta name="description" content="One command. xQc bonks every TODO, stub, skipped test and “for now” in your code, then tells your agents to stop sandbagging.">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#EDF1F5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0B2766" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Your agent is sandbagging you | xqc</title>
+<meta name="description" content="TODOs, skipped tests, “want me to proceed?”. One command finds it in every project you have, and sends your agent back to work when it does it again.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#00B140">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Your favorite AI lab is cooking you 🥀😭">
-<meta property="og:description" content="xQc vs. your repo. One command. Stop rage prompting.">
+<meta property="og:title" content="Your agent is sandbagging you">
+<meta property="og:description" content="One command finds it in every project you have, and sends your agent back to work when it does it again.">
 <meta property="og:url" content="https://fortunexbt.github.io/sandbag-free/">
 <meta property="og:image" content="https://fortunexbt.github.io/sandbag-free/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F2FF00'/%3E%3Cpath d='M4 26 28 6' stroke='%23F0002C' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="icon.png">
 <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<div class="ticker" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
-
-<main>
-<header class="hero">
-  <h1 class="headline"><span>Your favorite</span> <span>AI lab is</span> <span><span class="circled">cooking<svg viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true"><path d="M30 92C18 40 160 12 320 14s268 22 262 64c-6 46-170 62-330 58S8 120 40 70c16-24 60-40 110-46"/></svg></span> you <span class="emo">🥀😭</span></span></h1>
-  <div class="hero-row">
-    <div class="pitch">
-      <p class="lede">TODOs. Stubs. Skipped tests. “Want me to proceed?” xQc bonks all of it.</p>
-      <div class="cmd">
-        <code data-cmd="">curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh</code>
-        <span class="cmd-btns"><button type="button" class="hot" id="btn-copy">Copy</button><button type="button" id="btn-share" hidden>Send to laptop</button></span>
-      </div>
-      <p class="cmd-note">Paste it in a terminal, in any git repo. It injects one block here and into your agents’ global files (~/.claude, ~/.codex, ~/.gemini), so every repo gets it. Undo is one line. <a href="https://github.com/fortunexbt/sandbag-free/blob/main/site/xqc">Read it first</a>.</p>
-      <p class="scrawl s-product" aria-hidden="true"><svg viewBox="0 0 120 90"><path d="M14 84C22 52 44 26 92 10M92 10l-26 2M92 10l-10 23"/></svg>that’s it.<br>that’s the product.</p>
+<header class="hero" id="hero">
+  <div class="top">
+    <a href="https://github.com/fortunexbt/sandbag-free">GitHub</a>
+    <button type="button" class="plain" id="sound" aria-pressed="true">Sound on</button>
+  </div>
+  <h1>Your agent is sandbagging you.</h1>
+  <div class="act">
+    <p class="lede">It leaves TODOs, skips tests and asks “want me to proceed?”. Hand it this job and it cleans up every project you have, then gets sent back to work each time it tries again.</p>
+    <div class="open" role="group" aria-label="Open your agent with the prompt filled in">
+      <a class="btn" data-open="claude://code/new?q=" href="prompt.txt">Open in Claude Code</a>
+      <a class="btn" data-open="codex://new?prompt=" href="prompt.txt">Codex</a>
+      <a class="btn" data-open="cursor://anysphere.cursor-deeplink/prompt?text=" href="prompt.txt">Cursor</a>
+      <button type="button" class="btn line" id="copy-prompt">Copy the prompt</button>
     </div>
-    <figure class="demo">
-      <div class="term">
-        <div class="term-bar"><code aria-hidden="true">~/demo-repo $ xqc</code><span class="term-ctl"><button type="button" id="btn-sound" aria-pressed="false">Sound</button><button type="button" id="btn-replay">Replay</button></span></div>
-        <div class="screen"><canvas id="show" width="1920" height="1056" role="img" aria-label="A real run of xqc on a demo repo: xQc's face bonks 18 sandbags, 7 TODOs, 2 stubs, 3 skipped tests, 4 silenced checks and 2 for-nows, calls it burnt to a crisp, then injects a block into this repo and into Claude Code, Codex and Gemini’s global files, so every repo gets it."></canvas></div>
-      </div>
-      <figcaption class="scrawl s-footage">demo repo. yes, we planted the TODOs.<br>yes, it’s basically grep. grep doesn’t have xQc.</figcaption>
-      <pre class="vh" id="show-text"></pre>
-    </figure>
+    <div class="cmd">
+      <code data-cmd="">curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh</code>
+      <button type="button" class="btn line" id="copy-cmd">Copy</button>
+    </div>
+    <p class="note">Or paste that in a terminal: one repo if you’re in one, all of them if you’re not. <a href="prompt.txt">Read the prompt</a> or <a href="https://github.com/fortunexbt/sandbag-free/blob/main/site/xqc">the script</a> first.</p>
+  </div>
+  <div class="stage" id="stage">
+    <p class="shipped" id="shipped" aria-hidden="true">shipped.</p>
+    <div class="him" id="him"><canvas id="face" width="34" height="36" role="img" aria-label="xQc, in pixels"></canvas><p class="bubble" id="bubble" role="status">chat, punch one</p></div>
+    <div class="wall" id="wall" role="group" aria-label="A wall of sandbags. Punch them down."></div>
+    <canvas class="sand" id="sand" aria-hidden="true"></canvas>
+    <button type="button" class="btn again" id="again" hidden>Start a new session</button>
   </div>
 </header>
 
-<section class="confess" aria-labelledby="confess-h">
-  <h2 class="big" id="confess-h">hi. i’m a recovering rage prompter <span class="emo">🥀</span></h2>
-  <p class="shame">i typed SWARM IT HARD at 4am. it wrote a TODO and asked if it should proceed. i paid for that TODO. by the token 😭</p>
-  <blockquote class="mission"><p>i help the new swarms of vibecoders not torch their tokens, or if money is not the problem, to have better, faster results and not have to rage prompt like xqc</p></blockquote>
+<main>
+<section class="where" aria-labelledby="where-h">
+  <h2 id="where-h">It hides in four places.</h2>
+  <div class="places">
+    <div class="tabs" role="tablist" aria-label="Where it hides">
+      <button type="button" role="tab" id="t-code" aria-controls="screen" aria-selected="true" data-run="show"><b>Your code</b><span>TODOs, stubs, skipped tests, silenced checks, “for now”.</span></button>
+      <button type="button" role="tab" id="t-rules" aria-controls="screen" aria-selected="false" tabindex="-1" data-run="rules"><b>Its rules and memories</b><span>“Ask first.” “When in doubt, stop.” Some of these your agent wrote to itself.</span></button>
+      <button type="button" role="tab" id="t-replies" aria-controls="screen" aria-selected="false" tabindex="-1" data-run="replies"><b>Its replies</b><span>Some models do it far more than others. This ranks yours, from transcripts already on your machine.</span></button>
+      <button type="button" role="tab" id="t-guard" aria-controls="screen" aria-selected="false" tabindex="-1" data-run="guard"><b>Right now</b><span>It stops to ask, or leaves a stub behind. The guard sends it back before you even look.</span></button>
+    </div>
+    <figure class="term">
+      <div class="screen" id="screen" role="tabpanel" aria-labelledby="t-code" tabindex="0">
+        <canvas id="show" role="img" aria-label="A real run of xqc on a demo repo. xQc’s face bonks 21 sandbags, calls it burnt to a crisp, then puts the block and the guard in."></canvas>
+        <pre id="run" hidden></pre>
+        <pre class="vh" id="show-text"></pre>
+      </div>
+      <figcaption>Real output, made-up repo and transcripts. <button type="button" class="plain" id="replay">Replay</button></figcaption>
+    </figure>
+  </div>
 </section>
 
-<section class="board" aria-labelledby="board-h">
-  <h2 class="board-h" id="board-h">his actual prompts. press one.</h2>
-  <div class="board-grid">
-    <div class="board-face" aria-hidden="true"><canvas id="mini" width="34" height="36"></canvas><p class="bubble" id="bubble">chat, pick one</p><p class="tally" id="tally"></p></div>
-    <div class="pads" id="pads">
-      <button type="button" class="pad" data-say="swarm-it">SWARM IT</button>
-      <button type="button" class="pad" data-say="zerg-it">ZERG IT</button>
-      <button type="button" class="pad" data-say="megacook">MEGACOOK</button>
-      <button type="button" class="pad" data-say="make-no-mistakes">MAKE NO MISTAKES</button>
-      <button type="button" class="pad" data-say="swarm-it-hard">SWARM IT HARD</button>
-      <button type="button" class="pad" data-say="goty">HOLY GAME OF THE YEAR</button>
-      <button type="button" class="pad" data-say="stop-thinking">STOP THINKING AND START DOING, MAN</button>
-      <button type="button" class="pad" data-say="back-to-work">BACK TO WORK BEFORE I GET REALLY MAD</button>
+<section class="goes" aria-labelledby="goes-h">
+  <h2 id="goes-h">Two things go in.</h2>
+  <div class="two">
+    <div>
+      <h3>A block of rules</h3>
+      <p>On top of the file your agent reads first, for this repo and for every other one: Claude Code, Codex, Gemini CLI and opencode. Your ask is the approval. No drafts, no “phase 2”, no handing work back.</p>
+      <details id="doc">
+        <summary>Read the whole block</summary>
+        <div class="doc" id="block"><p><a href="sandbag-free.md">sandbag-free.md</a></p></div>
+      </details>
+    </div>
+    <div>
+      <h3>A guard</h3>
+      <p>Agents skip rules, so this one isn’t a rule. It’s a hook in Claude Code and Codex. When the agent stops to ask, or leaves a new TODO, stub or skipped test, it goes back to work with the list. Once per turn, so it can’t loop.</p>
+      <p>Codex makes you approve a new hook: type <code>/hooks</code> in it once.</p>
     </div>
   </div>
-  <p class="scrawl s-board">yelling these at your agent doesn’t work. we tried 💀</p>
+  <p class="lines">Three things it never waves through: your secrets, your money, and data you can’t get back.</p>
 </section>
 
-<section class="what" aria-labelledby="what-h">
-  <h2 class="vh" id="what-h">What it does</h2>
-  <ul>
-    <li>Finds every TODO, stub, <code>.skip</code>, <code>@ts-ignore</code> and “for now” in your code. About a second on 650k lines.</li>
-    <li>Injects one block into AGENTS.md and CLAUDE.md, here and in every repo: your ask is the approval, no more “shall I proceed?”. Three lines it won’t cross: secrets, real money, your data.</li>
+<section class="more" aria-labelledby="more-h">
+  <h2 id="more-h">Everything else it does.</h2>
+  <ul id="cmds">
+    <li><button type="button" data-args="--all --fix"><code>--all --fix</code><span>Opens your agent with every sandbag in every project as its job.</span></button></li>
+    <li><button type="button" data-args="--replies"><code>--replies</code><span>Ranks your models by how often they stopped to ask permission.</span></button></li>
+    <li><button type="button" data-args="--list"><code>--list</code><span>Every sandbag as file and line.</span></button></li>
+    <li><button type="button" data-args="--diff origin/main"><code>--diff origin/main</code><span>Only the new ones, and fails if there are any. For CI and git hooks.</span></button></li>
+    <li><button type="button" data-args="--remove"><code>--remove</code><span>Takes the block and the guard back out. Your files come back byte for byte.</span></button></li>
   </ul>
-  <details class="doc" id="doc">
-    <summary>Read the block it adds</summary>
-    <div class="doc-body" id="block-view"><p><a href="sandbag-free.md">sandbag-free.md</a></p></div>
-  </details>
+  <p class="note">Press one to copy the full command.</p>
 </section>
-
-<p class="closer">Never let your clankers sandbag you again.</p>
 </main>
 
-<footer class="foot">
-  <p class="undo"><span>Undo:</span> <code data-cmd="--remove">curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --remove</code> <button type="button" class="mini" id="btn-undo">Copy</button></p>
-  <p><a href="https://github.com/fortunexbt/sandbag-free/blob/main/site/xqc">Read the script</a> before you pipe it. xQc’s face and lines used with his permission. Public domain. No cookies, no analytics. <a href="https://github.com/fortunexbt/sandbag-free">Source</a>.</p>
+<footer>
+  <p class="why">“i help the new swarms of vibecoders not torch their tokens, or if money is not the problem, to have better, faster results and not have to rage prompt like xqc”</p>
+  <p class="small">Nothing leaves your machine. No cookies, no analytics. Public domain, except xQc’s face and lines, used with his permission. <a href="https://github.com/fortunexbt/sandbag-free">Source</a></p>
 </footer>
 
 <output class="toast" id="toast" role="status"></output>
