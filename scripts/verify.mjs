@@ -145,7 +145,7 @@ async function desktop(browser) {
 
   for (const [tab, file, says] of [['rules', 'runs/rules.txt', 'When in doubt, stop'], ['replies', 'runs/replies.txt', 'who sandbags you the most'], ['guard', 'runs/guard.txt', 'You stopped to ask']]) {
     await page.click(`#t-${tab}`);
-    await page.waitForTimeout(200);
+    await page.waitForFunction((t) => document.getElementById('run').textContent.includes(t), says, { timeout: 8000 }).catch(() => {});
     const shown = await page.locator('#run').textContent();
     check(`the ${tab} tab shows its recording, word for word`, shown === source(file).trimEnd().replace(/\x1b\[[\d;]*m/g, '') && shown.includes(says) && !(await page.locator('#show').isVisible()));
   }
@@ -154,7 +154,7 @@ async function desktop(browser) {
   check('the plain report is in the page for screen readers', /21 {2}sandbags /.test(await page.locator('#show-text').textContent()));
 
   await page.click('#doc summary');
-  await page.waitForTimeout(400);
+  await page.waitForFunction(() => document.querySelector('#block ol li'), null, { timeout: 8000 }).catch(() => {});
   const doc = await page.locator('#block').innerText();
   check('Read the whole block shows it, dated today', doc.includes(today) && (await page.locator('#block ol li').count()) >= 10 && doc.includes('The only lines'));
   check('fonts loaded', await page.evaluate(() => ['Archivo SF', 'Martian SF'].every((f) => document.fonts.check(`16px "${f}"`))));

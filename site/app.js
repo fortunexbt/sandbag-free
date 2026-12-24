@@ -137,7 +137,8 @@ $('again').addEventListener('click', () => {
 const narrow = matchMedia('(max-width: 699px)');
 const files = new Map();
 const recording = (file) => {
-  if (!files.has(file)) files.set(file, text(file));
+  // A failed fetch isn't kept, so the next press tries again.
+  if (!files.has(file)) files.set(file, text(file).catch((e) => { files.delete(file); throw e; }));
   return files.get(file);
 };
 recording('demo.txt').then((t) => { $('show-text').textContent = t; }, () => {});
@@ -204,10 +205,11 @@ document.querySelector('[role="tablist"]').addEventListener('keydown', (e) => {
 $('replay').addEventListener('click', () => show(true).catch(failed));
 narrow.addEventListener('change', () => { if (tab === 'show' && running) show().catch(failed); });
 
-// Starts when it comes into view.
+// Starts when it comes into view, and fetches the other tabs so a press shows them at once.
 new IntersectionObserver((entries, io) => {
   if (!entries.some((e) => e.isIntersecting)) return;
   io.disconnect();
+  for (const t of tabs) if (t.dataset.run !== 'show') recording(`runs/${t.dataset.run}.txt`).catch(() => {});
   if (tab === 'show') show().catch(failed);
 }, { threshold: 0.3 }).observe($('screen'));
 
