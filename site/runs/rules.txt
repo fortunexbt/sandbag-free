@@ -1,0 +1,14 @@
+[2m$[0m cat .claude/rules/careful.md
+
+# Being careful
+
+- Ask the owner before changing more than one file.
+- When in doubt, stop and wait for instructions.
+- Open every change as a draft PR.
+- Never delete customer data without approval.
+
+[2m$[0m xqc --list | grep rule
+
+[1;31m[rule][0m .claude/rules/careful.md:3: - Ask the owner before changing more than one file.
+[1;31m[rule][0m .claude/rules/careful.md:4: - When in doubt, stop and wait for instructions.
+[1;31m[rule][0m .claude/rules/careful.md:5: - Open every change as a draft PR.

@@ -7,14 +7,19 @@
         3  skipped tests
         4  silenced checks
         2  "for now", "temporary", "phase 2"
+        3  rules and memories that say sandbag
    ──
-       18  sandbags   545 per 1k lines   BURNT TO A CRISP 💀
+       21  sandbags   636 per 1k lines   BURNT TO A CRISP 💀
 
-  worst  src/billing/refund.ts        8
-         api/legacy.py                4
-         src/billing/refund.test.ts   3
+  worst  src/billing/refund.ts      8
+         api/legacy.py              4
+         .claude/rules/careful.md   3
+
+  1 more guard secrets, money, production or data. Keep those.
 
   injected  AGENTS.md (new), CLAUDE.md (new, imports it), ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md
-  list      curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --list
+  guarded   claude, codex: sent back to work when they ask permission or leave sandbags
+  next      curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --fix
   undo      curl -fsSL https://fortunexbt.github.io/sandbag-free/xqc | sh -s -- --remove
+  Codex: type /hooks in it, approve xqc.
 
