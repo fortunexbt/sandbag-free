@@ -1,0 +1,28 @@
+name: sandbag-free
+description: Fails a pull request that adds TODOs, stubs, skipped tests, silenced checks or "for now".
+branding:
+  icon: shield-off
+  color: green
+inputs:
+  base:
+    description: Compare against this commit instead. By default, what the pull request merges into, or what the push came after.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      env:
+        BASE: ${{ inputs.base }}
+        BEFORE: ${{ github.event.before }}
+        XQC: ${{ github.action_path }}/site/xqc
+      # On a pull request, checkout's commit is the merge into the base branch: its first parent is what was there.
+      run: |
+        if [ -z "$BASE" ] && [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$(printf %s "$BEFORE" | tr -d 0)" ]; then BASE=$BEFORE; fi
+        if [ -n "$BASE" ]; then
+          # checkout brings one commit; the two need an ancestor in common.
+          git merge-base "$BASE" HEAD > /dev/null 2>&1 || git fetch -q --unshallow origin "$BASE" 2> /dev/null || git fetch -q origin "$BASE"
+        else
+          git rev-parse -q --verify HEAD^1 > /dev/null || git fetch -q --deepen=1
+          BASE=HEAD^1
+        fi
+        sh "$XQC" --diff "$BASE"
