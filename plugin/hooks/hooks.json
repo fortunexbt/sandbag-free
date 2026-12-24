@@ -1,0 +1,11 @@
+{
+  "description": "xqc: notes the sandbags in the repo when you send a prompt, and checks the agent's work when it stops.",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/xqc\" --hook", "timeout": 20 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/xqc\" --hook", "timeout": 30, "statusMessage": "xQc is checking for sandbags" }] }
+    ]
+  }
+}
