@@ -1,0 +1,12 @@
+{
+  "name": "sandbag-free",
+  "owner": { "name": "fortunexbt", "url": "https://github.com/fortunexbt" },
+  "metadata": { "description": "Makes coding agents stop sandbagging." },
+  "plugins": [
+    {
+      "name": "xqc",
+      "source": "./plugin",
+      "description": "Sends the agent back to work when it stops to ask permission or leaves new TODOs, stubs, skipped tests or silenced checks behind."
+    }
+  ]
+}

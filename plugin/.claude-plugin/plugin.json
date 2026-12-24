@@ -1,0 +1,9 @@
+{
+  "name": "xqc",
+  "version": "3.0.0",
+  "description": "Sends the agent back to work when it stops to ask permission or leaves new TODOs, stubs, skipped tests or silenced checks behind.",
+  "homepage": "https://fortunexbt.github.io/sandbag-free/",
+  "repository": "https://github.com/fortunexbt/sandbag-free",
+  "license": "Unlicense",
+  "author": { "name": "fortunexbt" }
+}
